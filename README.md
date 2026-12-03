@@ -278,6 +278,34 @@ remotes:
   SIGTERM at once. If the logout is then cancelled, it starts dtmux again a
   minute later.
 
+## Tabs that glow
+
+A tab lights up when something in it wants a look, and stays lit until it
+has been in front of you for a moment. The browser tab's title counts them:
+`(3) dtmux`. Hover a glowing tab for what happened.
+
+- **A long command ended**: green when it succeeded, red when it failed (with
+  its exit code), for commands that ran 10 s or more. This needs the shell
+  to mark where commands start and end (OSC 133, as iTerm2, VS Code and
+  kitty read too). Once:
+  ```sh
+  dtmux shell-integration zsh >> ~/.zshrc    # or: bash >> ~/.bashrc (bash 4.4+)
+  ```
+  Prompts that already send OSC 133 (with the exit code in `D`) work as they are.
+- **A program sent a notification**: amber. OSC 9 (iTerm2), OSC 777
+  (`notify`, as Ghostty), OSC 99 (kitty), also wrapped in tmux passthrough,
+  which is how Claude Code sends them under tmux (set its notifications to
+  `iterm2`).
+- **The bell** in a tab you are not on underlines it.
+
+While you are on the page, an alert from another tab also shows as a popup.
+While you are away, it is a desktop notification, once **Desktop
+notifications** is on in the dtmux menu (the browser asks to allow them);
+clicking one goes to that tab. The glow is the window option `@dtmux_alert`,
+so it outlasts a reload and a soft restart. dtmux reads pane output only
+while a page is connected, and a remote tab's machine tmux keeps OSC
+notifications to itself, so there only the bell comes through.
+
 ## Popups
 
 A popup about a tab (the resume command an agent printed as it left, the
@@ -407,6 +435,8 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/tmux-control.js`   | tmux control-mode protocol client                    |
 | `server/tmux-session.js`   | bridges one browser connection to a tmux session     |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |
+| `server/pane-alerts.js`    | finds notifications, command ends and bells in pane output |
+| `server/shell-integration.js` | the rc-file lines `dtmux shell-integration` prints |
 | `server/tmux-bindings.js`  | spots bindings that open tmux prompts, fills them in |
 | `server/pty-session.js`    | plain-shell mode                                     |
 | `server/remote-ssh.js`     | ssh into a remote tab's machine (helper and daemon)  |

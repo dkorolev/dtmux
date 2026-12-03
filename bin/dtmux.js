@@ -7,6 +7,7 @@
 //                     (--full: save the windows and end tmux too)
 //   dtmux status      say whether it is running, and where
 //   dtmux config      validate ~/.dtmux.yaml and print the effective config
+//   dtmux shell-integration zsh|bash   lines for the shell's rc file
 import fs from 'node:fs';
 import os from 'node:os';
 import { spawn, execFileSync } from 'node:child_process';
@@ -15,6 +16,7 @@ import { stringify } from 'yaml';
 import { loadConfig, ConfigError, CONFIG_PATH } from '../server/config.js';
 import { PID_FILE, LOG_FILE, STATE_DIR } from '../server/paths.js';
 import { daemonSpawn, repoRoot } from '../server/locate.js';
+import { SHELLS } from '../server/shell-integration.js';
 const HOST = '127.0.0.1';
 const HEALTH_PATH = '/dtmux/health';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -230,7 +232,7 @@ function showConfig() {
 const restartLine = isSea()
   ? 'start this binary again; tmux, its windows and shells keep running'
   : 'run the code on disk now; tmux, its windows and shells keep running';
-const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config]
+const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | shell-integration zsh|bash]
 
   start    start the daemon unless it is running (the default)
   restart  ${restartLine}
@@ -238,7 +240,10 @@ const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | c
   kill     stop it gently; its tmux sessions end with it (alias: stop)
   status   is it running, and on which port
   forget-saved <id> [session]  remove a saved tab without taking over the browser session
-  config   validate ${CONFIG_PATH} and print the effective config`;
+  config   validate ${CONFIG_PATH} and print the effective config
+  shell-integration zsh|bash  print lines for your shell's rc file, so a tab
+           glows when a long command ends: green, or red when it failed
+           (dtmux shell-integration zsh >> ~/.zshrc)`;
 
 // Not top-level await: the single binary's bundle is CommonJS.
 async function cli() {
@@ -247,6 +252,7 @@ async function cli() {
   const args = process.argv.slice(3);
   if (cmd === '-h' || cmd === '--help' || cmd === 'help') console.log(USAGE);
   else if (cmd === 'restart' && (args.length === 0 || (args.length === 1 && args[0] === '--full'))) await restart(args[0] === '--full');
+  else if (cmd === 'shell-integration' && args.length === 1 && SHELLS[args[0]]) process.stdout.write(SHELLS[args[0]]);
   else if (cmd === 'forget-saved' && (args.length === 1 || args.length === 2)) await forgetSaved(...args);
   else if (!commands[cmd] || args.length) die(`unknown command "${process.argv.slice(2).join(' ')}"\n${USAGE}`, 2);
   else await commands[cmd]();

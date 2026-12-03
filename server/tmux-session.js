@@ -11,6 +11,9 @@
 //                                         window carries its long id as `uid`, and
 //                                         `remote` { name, host, address, upSince, ended } when on
 //                                         a remote machine (ended: its session ended, the tab waits)
+//                                         `alert` { kind, at, text } while the tab glows (see noteAlerts)
+//   alert  { p, kind, text }              that pane's command ended (done | failed) or its
+//                                         program sent a notification (notify): for the desktop
 //   init   { p, d }                       a pane's history and modes, base64
 //   out    { p, d }                       pane output, base64
 //   paste-path { p, path } | { p, error } where a pasted image was saved
@@ -35,6 +38,7 @@
 //   keys   { keys }         tmux key names routed through tmux key bindings
 //   answer { id, values }   the reply to a prompt; values null when cancelled
 //   select-window { w, trace?: { id, verbose } }, select-pane { p }, new-window, open { url }
+//   alert-seen { w }       the tab's glow was seen: clear it
 //   new-watch { target }  watch an existing tmux session over SSH
 //   new-remote { name }    a new tab on a new VM of that remote (see remotes.js)
 //   resize-pane { p, axis, size }  drag a border; axis "x" (width) or "y" (height)
@@ -79,8 +83,15 @@ import { readConnectors, saveConnectors } from './settings.js';
 import { kindOf, deleteMachine } from './remote-kinds.js';
 import { savePastedImage, uploadPaste, pasteDir } from './paste-image.js';
 import { dropMachine } from './machine-ledger.js';
+import { AlertScanner } from './pane-alerts.js';
 
 const HISTORY_LINES = 10000; // keep in sync with the browser's scrollback
+// A tab's glow (see pane-alerts.js): "<kind>|<unix secs>|<text, URI-encoded>",
+// kind one of done, failed, notify, bell. A window option, so it outlives a
+// reload of the page and a soft restart; the page clears it once seen.
+export const ALERT_OPTION = '@dtmux_alert';
+// A command that ran at least this long makes its tab glow when it ends.
+export const LONG_JOB_SECS = 10;
 const SEND_CHUNK = 256; // bytes per send-keys command
 
 const WINDOW_FORMAT = [
@@ -91,6 +102,7 @@ const WINDOW_FORMAT = [
   `#{${ID_OPTION}}`,
   REMOTE_FORMAT,
   WATCH_FORMAT,
+  `#{${ALERT_OPTION}}`,
   '#{window_name}',
 ].join('\t');
 const PANE_FORMAT = [
@@ -254,6 +266,26 @@ function openDirs() {
   }
 }
 
+// ALERT_OPTION's value -> { kind, at, text }, or null.
+export function parseAlert(value) {
+  const m = /^(done|failed|notify|bell)\|(\d+)\|(.*)$/.exec(String(value ?? ''));
+  if (!m) return null;
+  let text;
+  try {
+    text = decodeURIComponent(m[3]);
+  } catch {
+    text = '';
+  }
+  return { kind: m[1], at: Number(m[2]), text };
+}
+
+function shortDuration(secs) {
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+}
+
 const isPaneId = (s) => typeof s === 'string' && /^%\d+$/.test(s);
 const isWindowId = (s) => typeof s === 'string' && /^@\d+$/.test(s);
 
@@ -380,6 +412,7 @@ function bridge(ws, opts) {
   const panes = new Map(); // pane id -> { ready }
   let view = { windows: [], panes: [] }; // the last list-windows / list-panes, for a paste's machine
   const tails = new Map(); // pane id -> recent plain text, for resume hints
+  const jobs = new Map(); // pane id -> { scanner, started, command }: see noteAlerts
   const journaled = new Set(); // resume commands already shown this connection
   let clientName = null;
   let refreshTimer = null;
@@ -401,6 +434,7 @@ function bridge(ws, opts) {
     // Output before a pane's snapshot is already part of that snapshot.
     if (panes.get(paneId)?.ready) send({ t: 'out', p: paneId, d: data.toString('base64') });
     noteResume(paneId, data);
+    noteAlerts(paneId, data);
   });
   tmux.on('notify', (name, rest) => {
     // A remote tab's helper changed its window options (see remotes.js).
@@ -646,6 +680,51 @@ function bridge(ws, opts) {
     });
   }
 
+  // Commands that end after a while, programs' notifications and the bell
+  // light the pane's tab up (see pane-alerts.js). A command's start and end
+  // come from shell integration (`dtmux shell-integration`).
+  function noteAlerts(paneId, data) {
+    let job = jobs.get(paneId);
+    if (!job) {
+      if (!data.includes(0x07) && !data.includes(0x1b)) return;
+      job = { scanner: new AlertScanner(), started: null, command: null };
+      jobs.set(paneId, job);
+    }
+    for (const ev of job.scanner.feed(data)) {
+      if (ev.kind === 'start') {
+        const started = Date.now();
+        Object.assign(job, { started, command: job.pendingCommand ?? null, pendingCommand: null });
+        // Without the command line from the shell, what runs in a moment.
+        if (!job.command)
+          setTimeout(() => {
+            if (job.started !== started) return;
+            tmux.run(`display -p -t ${paneId} "#{pane_current_command}"`, (err, lines) => {
+              if (!err && job.started === started && !job.command) job.command = lines[0] || null;
+            });
+          }, 1000).unref();
+      } else if (ev.kind === 'command') job.pendingCommand = ev.text;
+      else if (ev.kind === 'end') {
+        const secs = job.started ? Math.round((Date.now() - job.started) / 1000) : 0;
+        const what = job.command || 'The command';
+        job.started = null;
+        if (secs < LONG_JOB_SECS) continue;
+        const failed = ev.code !== null && ev.code !== 0;
+        raiseAlert(paneId, failed ? 'failed' : 'done', `${what} ${failed ? `failed (exit ${ev.code})` : 'finished'} after ${shortDuration(secs)}`);
+      } else if (ev.kind === 'notify') raiseAlert(paneId, 'notify', [ev.title, ev.body].filter(Boolean).join(': '));
+      else if (ev.kind === 'bell') {
+        // As tmux does: a bell in the window you look at needs no glow.
+        const win = view.panes.find((p) => p.id === paneId)?.window;
+        if (win && !view.windows.find((w) => w.id === win)?.active) raiseAlert(paneId, 'bell', 'Bell');
+      }
+    }
+  }
+  function raiseAlert(paneId, kind, text) {
+    const value = `${kind}|${Math.floor(Date.now() / 1000)}|${encodeURIComponent(text.slice(0, 300))}`;
+    // A bell never covers a louder alert already showing.
+    tmux.run(`set-option -w${kind === 'bell' ? ' -o' : ''} -t ${paneId} ${ALERT_OPTION} ${quote(value)}`, () => scheduleRefresh());
+    if (kind !== 'bell') send({ t: 'alert', p: paneId, kind, text });
+  }
+
   function scheduleRefresh() {
     if (refreshTimer) return;
     refreshTimer = setTimeout(() => {
@@ -667,7 +746,7 @@ function bridge(ws, opts) {
         return;
       }
       const windows = w.lines.filter(Boolean).map((l) => {
-        let [id, index, active, layout, uid, remote, watchVal, ...name] = l.split('\t');
+        let [id, index, active, layout, uid, remote, watchVal, alert, ...name] = l.split('\t');
         // Every window gets a long unique id the first time we see it, so a
         // saved window can be told apart from any other after a restart.
         if (!uid) {
@@ -675,7 +754,7 @@ function bridge(ws, opts) {
           tmux.run(`set-option -w -t ${id} ${ID_OPTION} ${uid}`);
         }
         const where = parseRemote(remote); // upSince: null while the VM is being made
-        return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), name: name.join('\t') };
+        return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), alert: parseAlert(alert), name: name.join('\t') };
       });
       const list = p.lines.filter(Boolean).map((l) => {
         const [id, window, active, width, height, cmd] = l.split('\t');
@@ -699,6 +778,7 @@ function bridge(ws, opts) {
         if (!live.has(id)) {
           panes.delete(id);
           tails.delete(id);
+          jobs.delete(id);
           forgetPane(id);
         }
       }
@@ -793,6 +873,9 @@ function bridge(ws, opts) {
         break;
       case 'select-window':
         if (isWindowId(msg.w)) selectWindow(msg.w, msg.trace);
+        break;
+      case 'alert-seen':
+        if (isWindowId(msg.w)) tmux.run(`set-option -w -u -t ${msg.w} ${ALERT_OPTION}`, () => scheduleRefresh());
         break;
       case 'select-pane':
         if (isPaneId(msg.p)) tmux.run(`select-pane -t ${msg.p}`);

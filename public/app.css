@@ -1274,3 +1274,36 @@ body {
   font-family: monospace;
   opacity: 0.75;
 }
+
+/* A tab that wants a look (see alertSeen in tmux-mode.js): its long command
+   ended (green), failed (red), or its program sent a notification (amber), a
+   slow pulse until you have seen it. A bell in the background only
+   underlines it. Inside the tab, since the strip clips anything outside. */
+#toolbar .tabs button.alert-done {
+  --glow: #3fb950;
+}
+#toolbar .tabs button.alert-failed {
+  --glow: #f85149;
+}
+#toolbar .tabs button.alert-notify,
+#toolbar .tabs button.alert-bell {
+  --glow: #e3b341;
+}
+#toolbar .tabs button.alert:not(.alert-bell) {
+  border-color: var(--glow);
+  color: #fff;
+  animation: tab-glow 1.4s ease-in-out infinite alternate;
+}
+#toolbar .tabs button.alert-bell {
+  box-shadow: inset 0 -2px 0 var(--glow);
+}
+@keyframes tab-glow {
+  from {
+    background: color-mix(in srgb, var(--glow) 12%, #2a2a2a);
+    box-shadow: inset 0 0 2px color-mix(in srgb, var(--glow) 30%, transparent);
+  }
+  to {
+    background: color-mix(in srgb, var(--glow) 38%, #2a2a2a);
+    box-shadow: inset 0 0 10px color-mix(in srgb, var(--glow) 80%, transparent);
+  }
+}
