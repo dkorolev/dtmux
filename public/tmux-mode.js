@@ -166,6 +166,9 @@ export function startTmuxMode({ container, toolbar, params }) {
         case 'notice':
           showNotice(msg.text, msg.kind, msg.p);
           break;
+        case 'alert':
+          onAlert(msg);
+          break;
         case 'journal':
           showJournal(msg);
           break;
@@ -592,6 +595,87 @@ export function startTmuxMode({ container, toolbar, params }) {
       activePane = pane.id;
       panes.get(pane.id)?.term.focus();
     }
+    alertSeen();
+  }
+
+  // A tab glows when its long command ends (green, red when it failed), when
+  // its program sends a notification, or when it rings in the background (see
+  // noteAlerts in server/tmux-session.js). The glow is a tmux window option,
+  // so it outlasts reloads and restarts; it goes once the tab has been in
+  // front of you for a moment.
+  const ALERT_SEEN_MS = 1500;
+  const ALERT_WORDS = { done: 'Finished', failed: 'Failed', notify: 'Notification', bell: 'Bell' };
+  let seen = null; // { w, timer }
+  const looking = () => document.visibilityState === 'visible' && document.hasFocus();
+  function alertSeen() {
+    const w = liveWindows.find((x) => x.active && x.alert);
+    if (!w || !looking()) {
+      clearTimeout(seen?.timer);
+      seen = null;
+      return;
+    }
+    if (seen?.w === w.id) return;
+    clearTimeout(seen?.timer);
+    seen = {
+      w: w.id,
+      timer: setTimeout(() => {
+        seen = null;
+        if (looking() && liveWindows.some((x) => x.id === w.id && x.active && x.alert)) send({ t: 'alert-seen', w: w.id });
+      }, ALERT_SEEN_MS),
+    };
+  }
+  window.addEventListener('focus', alertSeen);
+  window.addEventListener('blur', alertSeen);
+  document.addEventListener('visibilitychange', alertSeen);
+
+  // Said as it happens: a popup while you are on the page, a desktop
+  // notification while you are away (when the browser allows them, see the
+  // dtmux menu). Not for the tab you are looking at: you saw it.
+  const NOTIFY_KEY = 'dtmux.desktopNotifications';
+  const canNotify = () => 'Notification' in window;
+  const notifyOn = () => canNotify() && Notification.permission === 'granted' && localStorage.getItem(NOTIFY_KEY) !== 'off';
+  let toldAboutNotify = false;
+  function onAlert({ p, kind, text }) {
+    const winId = lastState?.panes.find((x) => x.id === p)?.window;
+    const w = liveWindows.find((x) => x.id === winId);
+    if (!w || (w.active && looking())) return;
+    if (looking()) {
+      showNotice(`${w.name}: ${text}`, kind === 'failed' ? 'bad' : '');
+      return;
+    }
+    if (notifyOn()) {
+      const n = new Notification(`${kind === 'done' ? '✓ ' : kind === 'failed' ? '✗ ' : ''}${w.name}`, {
+        body: text,
+        tag: `dtmux-${w.uid || w.id}`,
+        icon: '/favicon.svg',
+      });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+        if (liveWindows.some((x) => x.id === w.id)) requestTabSwitch(w.id, 'notification');
+      };
+    } else if (!toldAboutNotify && canNotify() && Notification.permission === 'default') {
+      toldAboutNotify = true; // seen on coming back
+      showNotice('Tabs glow when a long command ends or a program wants you. To hear of it while away, turn on Desktop notifications in the dtmux menu (top right).');
+    }
+  }
+  function notifyItem() {
+    const on = notifyOn();
+    const toggle = () => {
+      if (on) return localStorage.setItem(NOTIFY_KEY, 'off');
+      localStorage.removeItem(NOTIFY_KEY);
+      if (Notification.permission === 'denied')
+        showNotice('This browser blocks notifications from this page: allow them in its site settings, then try again.', 'bad');
+      else if (Notification.permission === 'default')
+        Notification.requestPermission().then((r) => r !== 'granted' && showNotice('Desktop notifications stay off: the browser did not allow them.', 'bad'));
+    };
+    return [
+      'Desktop notifications',
+      'While you are away from this page: when a long command ends, or a program in a tab sends a notification',
+      toggle,
+      '',
+      on,
+    ];
   }
 
   // A remote tab not connected to its machine's tmux (detached there, or
@@ -785,6 +869,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (to !== null) bar.scrollTo({ left: Math.max(0, to), behavior: 'smooth' });
   }
 
+  const PAGE_TITLE = document.title;
   function renderTabs() {
     if (!haveState || !receivedOrder || draggingTab) return;
     toolbar.tabs.classList.remove('offline');
@@ -814,6 +899,7 @@ export function startTmuxMode({ container, toolbar, params }) {
             ? 'saved pending'
             : 'saved') + (t.w.remote || t.w.watch ? ' remote' : '');
       el.classList.toggle('deleting', t.kind === 'live' && !!t.w.deleting);
+      if (t.kind === 'live' && t.w.alert) el.classList.add('alert', `alert-${t.w.alert.kind}`);
       const tint = t.w.deleting ? '#ff6b6b' : t.w.watch ? WATCH_COLOR : t.w.remote ? remoteOf(t.w).color : '';
       if (el.style.getPropertyValue('--remote') !== tint) el.style.setProperty('--remote', tint);
       const title =
@@ -828,6 +914,10 @@ export function startTmuxMode({ container, toolbar, params }) {
       if (want !== el) toolbar.tabs.insertBefore(el, want);
       prev = el;
     }
+    // The browser tab counts the glowing ones.
+    const glowing = tabs.filter((t) => t.kind === 'live' && t.w.alert).length;
+    const pageTitle = glowing ? `(${glowing}) ${PAGE_TITLE}` : PAGE_TITLE;
+    if (document.title !== pageTitle) document.title = pageTitle;
     // A new tab (made here or elsewhere, a machine still being made, a
     // dotted one tapped) is shown too; the active one wins.
     const active = tabs.find((t) => t.kind === 'live' && t.w.active)?.key ?? null;
@@ -851,6 +941,10 @@ export function startTmuxMode({ container, toolbar, params }) {
   function liveTabTitle(w) {
     const lines = [w.name];
     if (w.uid) lines.push(`dtmux ID: ${w.uid}`);
+    if (w.alert) {
+      const ago = duration(Math.max(0, Math.round(Date.now() / 1000 - w.alert.at)));
+      lines.push(`${ALERT_WORDS[w.alert.kind]} ${ago} ago${w.alert.text && w.alert.kind !== 'bell' ? `: ${w.alert.text}` : ''}`);
+    }
     if (w.deleting) lines.push(w.deleting === 'deleted' ? `Deleted the ${remoteOf(w).noun}; this tab closes in a moment.` : `Deleting the ${remoteOf(w).noun}…`);
     const info = tabInfo.get(w.id);
     if (w.watch) lines.push(`Watching ${watchWhat(w)} on ${w.watch.host} · read-only`);
@@ -1752,7 +1846,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   function showStatusMenu() {
     const r = statusEl.getBoundingClientRect();
     const settingsItem = ['Settings…', 'gh, the container runtimes, and the connectors', () => panels.showSettings()];
-    const items = [...selectItems(), null, textSizeRow(), null, settingsItem, ...(canRestart ? [null, ...restartItems()] : [])];
+    const items = [...selectItems(), null, textSizeRow(), null, ...(canNotify() ? [notifyItem()] : []), settingsItem, ...(canRestart ? [null, ...restartItems()] : [])];
     const commit = statusEl.dataset.commit;
     if (commit) {
       const version = document.createElement('div');
