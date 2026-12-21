@@ -21,13 +21,14 @@ import { startServer, HOST, DEFAULT_SESSION } from './app.js';
 import { TMUX_BIN, TMUX_SOCKET, tmuxArgs } from './tmux-control.js';
 import { PID_FILE, STATE_DIR, LOG_FILE, HANDOVER_FILE } from './paths.js';
 import { exportKitty, importKitty } from './kitty-tracker.js';
-import { saveOnStop } from './saved-windows.js';
+import { saveOnStop, allSaved } from './saved-windows.js';
 import { closeAgents } from './agent-close.js';
 import { LIVE_FORMAT, parseLive, writeSnapshot, readSnapshot, dropSnapshot } from './live-snapshot.js';
 import { listPanes, agentsByPane } from './window-panes.js';
 import { sweepMachines, SWEEP_MS } from './machine-sweep.js';
 import { daemonSpawn } from './locate.js';
 import { maybeHandoffToBinary } from './binary-handoff.js';
+import { journal, errorInfo, installProcessErrorJournal } from './debug-journal.js';
 
 const port = Number(process.argv[2]);
 const restarted = process.argv[3] === '--restarted';
@@ -46,6 +47,8 @@ const HANDOVER_VERSION = 1;
 
 process.title = 'dtmux';
 const log = (msg) => console.log(`${new Date().toISOString()} [${process.pid}] ${msg}`);
+installProcessErrorJournal(log);
+journal('daemon.start', { port, restarted, sea: isSea(), tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION, stateDir: STATE_DIR, savedWindows: allSaved().length });
 
 let server, wss;
 let stopping = false;
@@ -72,16 +75,19 @@ async function listen() {
         await new Promise((r) => setTimeout(r, 100));
         continue;
       }
+      journal('daemon.listen.error', { host: HOST, port, tries, error: errorInfo(err) });
       log(`cannot listen on ${HOST}:${port}: ${err.message}`);
       process.exit(1);
     }
   }
   fs.mkdirSync(STATE_DIR, { recursive: true });
   fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port }) + '\n');
+  journal('daemon.listening', { host: HOST, port, tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION });
   log(`listening on http://${HOST}:${port}/  (tmux -L ${TMUX_SOCKET}, session "${DEFAULT_SESSION}")`);
 }
 
 listen().catch((err) => {
+  journal('daemon.fatal', { error: errorInfo(err) });
   log(err.stack || err.message);
   process.exit(1);
 });
@@ -93,9 +99,11 @@ function shutdown(signal, { restart = false, soft = false } = {}) {
     return;
   }
   stopping = true;
+  journal('daemon.shutdown', { signal, restart, soft, wsClients: wss?.clients?.size ?? 0 });
   log(`${signal}: stopping`);
   // Never hang on the way out.
   setTimeout(() => {
+    journal('daemon.shutdown.timeout', { signal, restart, soft });
     log('shutdown took too long, exiting');
     process.exit(1);
   }, 15000).unref(); // closing coding agents takes up to ~6 s of it
@@ -146,9 +154,12 @@ function removePidFile() {
 // with a new server.
 function handOver(done) {
   execFile(TMUX_BIN, tmuxArgs('display', '-p', '#{pid}'), (err, out) => {
+    const kitty = exportKitty();
     try {
-      if (!err) fs.writeFileSync(HANDOVER_FILE, JSON.stringify({ version: HANDOVER_VERSION, tmuxPid: out.trim(), kitty: exportKitty() }) + '\n');
+      if (!err) fs.writeFileSync(HANDOVER_FILE, JSON.stringify({ version: HANDOVER_VERSION, tmuxPid: out.trim(), kitty }) + '\n');
+      journal('daemon.handover.write', { ok: !err, tmuxPid: err ? null : out.trim(), kittyCount: kitty.length, error: err ? err.message : null });
     } catch (e) {
+      journal('daemon.handover.write', { ok: false, error: errorInfo(e) });
       log(`could not write the hand-over: ${e.message}`);
     }
     done();
@@ -168,12 +179,17 @@ function takeHandOver() {
   try {
     tmuxPid = execFileSync(TMUX_BIN, tmuxArgs('display', '-p', '#{pid}'), { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {}
-  if (!tmuxPid || tmuxPid !== data?.tmuxPid) return; // tmux restarted since: the pane ids mean other panes now
+  if (!tmuxPid || tmuxPid !== data?.tmuxPid) {
+    journal('daemon.handover.take', { matched: false, currentTmuxPid: tmuxPid || null, handoverTmuxPid: data?.tmuxPid ?? null });
+    return; // tmux restarted since: the pane ids mean other panes now
+  }
   if ((data.version ?? 1) !== HANDOVER_VERSION) {
+    journal('daemon.handover.take', { matched: false, badVersion: data.version });
     log(`ignoring a hand-over of version ${data.version}`);
     return;
   }
   importKitty(data.kitty);
+  journal('daemon.handover.take', { matched: true, tmuxPid, kittyCount: data.kitty?.length ?? 0 });
   log(`picked up kitty keyboard state for ${data.kitty?.length ?? 0} pane(s) from the previous daemon`);
 }
 
@@ -189,8 +205,10 @@ function startAgain() {
       env: process.env,
     });
     child.unref();
+    journal('daemon.start-again', { childPid: child.pid });
     log(`restarting as pid ${child.pid}`);
   } catch (err) {
+    journal('daemon.start-again', { error: errorInfo(err) });
     log(`could not start again: ${err.message}`);
   }
 }
@@ -210,6 +228,7 @@ async function saveWindows(done) {
   const windows = await listPanes(TMUX_BIN, tmuxArgs);
   execFile(TMUX_BIN, tmuxArgs('list-windows', '-a', '-F', LIVE_FORMAT), (err, out, stderr) => {
     let live = [];
+    let usedSnapshot = false;
     if (err) {
       if (!/no server running|error connecting/i.test(stderr)) log(`list-windows: ${stderr.trim() || err.message}`);
       // tmux went first (at shutdown everything is told to stop at once):
@@ -217,13 +236,17 @@ async function saveWindows(done) {
       const snap = readSnapshot();
       if (snap?.live.length) {
         live = snap.live;
+        usedSnapshot = true;
         log(`tmux is gone; saving the ${live.length} window(s) open at ${snap.at}`);
       }
     } else live = parseLive(out, agents, windows);
     try {
-      log(`saved ${saveOnStop(live)} window(s) for later (${live.length} were open)`);
+      const savedCount = saveOnStop(live);
+      journal('daemon.save-windows', { sessions, closedAgents: agents.size, liveCount: live.length, savedCount, usedSnapshot });
+      log(`saved ${savedCount} window(s) for later (${live.length} were open)`);
       dropSnapshot();
     } catch (e) {
+      journal('daemon.save-windows', { sessions, liveCount: live.length, usedSnapshot, error: errorInfo(e) });
       log(`could not save windows: ${e.message}`);
     }
     done();
@@ -239,11 +262,17 @@ function recoverSnapshot() {
   try {
     pid = execFileSync(TMUX_BIN, tmuxArgs('display', '-p', '#{pid}'), { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {}
-  if (pid && pid === snap.tmuxPid) return; // still running (a soft restart): nothing was lost
+  if (pid && pid === snap.tmuxPid) {
+    journal('daemon.snapshot.recover', { recovered: false, reason: 'tmux-still-running', tmuxPid: pid, liveCount: snap.live.length });
+    return; // still running (a soft restart): nothing was lost
+  }
   try {
-    log(`dtmux did not stop cleanly; ${saveOnStop(snap.live)} window(s) saved from the snapshot of ${snap.at}`);
+    const savedCount = saveOnStop(snap.live);
+    journal('daemon.snapshot.recover', { recovered: true, snapAt: snap.at, snapTmuxPid: snap.tmuxPid, currentTmuxPid: pid || null, liveCount: snap.live.length, savedCount });
+    log(`dtmux did not stop cleanly; ${savedCount} window(s) saved from the snapshot of ${snap.at}`);
     dropSnapshot();
   } catch (e) {
+    journal('daemon.snapshot.recover', { recovered: false, error: errorInfo(e) });
     log(`could not recover the snapshot: ${e.message}`);
   }
 }
@@ -257,6 +286,7 @@ setInterval(async () => {
   try {
     await writeSnapshot();
   } catch (e) {
+    journal('daemon.snapshot.error', { error: errorInfo(e) });
     log(`snapshot: ${e.message}`);
   }
   snapshotBusy = false;

@@ -68,6 +68,31 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (msg.t === 'in' && (msg.d === '\x03' || msg.d === '\x04') && panes.get(msg.p)?.initializedOn !== ws) return;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
+  let clientLogSent = 0;
+  let clientLogResetAt = Date.now() + 60_000;
+  function reportClientLog(kind, { message, stack, details } = {}) {
+    const now = Date.now();
+    if (now > clientLogResetAt) {
+      clientLogSent = 0;
+      clientLogResetAt = now + 60_000;
+    }
+    if (++clientLogSent > 30) return;
+    send({ t: 'client-log', kind, ...(message ? { message: String(message) } : {}), ...(stack ? { stack: String(stack) } : {}), ...(details ? { details } : {}) });
+  }
+  window.addEventListener('error', (ev) => {
+    reportClientLog('window-error', {
+      message: ev.message || String(ev.error || 'unknown error'),
+      stack: ev.error?.stack,
+      details: { filename: ev.filename, lineno: ev.lineno, colno: ev.colno },
+    });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason = ev.reason;
+    reportClientLog('unhandled-rejection', {
+      message: reason instanceof Error ? reason.message : String(reason),
+      stack: reason instanceof Error ? reason.stack : undefined,
+    });
+  });
   const openExternal = (url) => send({ t: 'open', url });
 
   async function sendPastedImage(paneId, file) {
@@ -110,7 +135,24 @@ export function startTmuxMode({ container, toolbar, params }) {
       if (!retry) toolbar.setStatus('error', 'bad');
     };
     ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch (err) {
+        console.error('[dtmux] bad server message', err);
+        reportClientLog('onmessage-bad-json', { message: err?.message });
+        return;
+      }
+      try {
+        handleServerMessage(msg, ev.currentTarget);
+      } catch (err) {
+        console.error('[dtmux] error handling message', msg?.t, err);
+        reportClientLog('onmessage-error', { message: err?.message || String(err), stack: err?.stack, details: { msgType: msg?.t } });
+      }
+    };
+  }
+
+  function handleServerMessage(msg, socket) {
       switch (msg.t) {
         case 'idle':
           if (reloadIfStale(msg.build)) return;
@@ -145,7 +187,6 @@ export function startTmuxMode({ container, toolbar, params }) {
           // A terminal kept across a reconnect starts over from the snapshot.
           const pane = panes.get(msg.p);
           if (!pane) break;
-          const socket = ev.currentTarget;
           pane.term.reset();
           pane.term.write(base64ToBytes(msg.d), () => { pane.initializedOn = socket; });
           break;
@@ -204,7 +245,6 @@ export function startTmuxMode({ container, toolbar, params }) {
         default:
           panels.onMessage(msg);
       }
-    };
   }
 
   // The files on disk changed since this page loaded them (a soft restart to
@@ -530,6 +570,11 @@ export function startTmuxMode({ container, toolbar, params }) {
   }
 
   function applyState(state) {
+    if (liveWindows.length > 0 && (!Array.isArray(state.windows) || state.windows.length === 0)) {
+      reportClientLog('tabs-dropped', {
+        details: { prevLiveCount: liveWindows.length, nextLiveCount: state.windows?.length ?? 0, paneCount: state.panes?.length ?? 0 },
+      });
+    }
     lastState = state;
     const { windows, panes: list } = state;
     const layout = new Map();

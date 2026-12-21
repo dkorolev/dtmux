@@ -3,7 +3,10 @@
 // Pane rectangles from a tmux layout string, in cells, keyed by pane id.
 // Example: "419a,80x24,0,0[80x12,0,0,1,80x11,0,13,2]" (a top/bottom split).
 export function parseLayout(layout) {
-  const s = layout.slice(layout.indexOf(',') + 1); // drop the checksum
+  if (typeof layout !== 'string') return [];
+  const comma = layout.indexOf(',');
+  if (comma === -1) return [];
+  const s = layout.slice(comma + 1); // drop the checksum
   const leaves = [];
   let i = 0;
   const num = () => {
@@ -12,6 +15,7 @@ export function parseLayout(layout) {
     return Number(s.slice(start, i));
   };
   const cellAt = () => {
+    if (i >= s.length) return;
     const w = num();
     i++; // x
     const h = num();
@@ -24,7 +28,7 @@ export function parseLayout(layout) {
       leaves.push({ id: `%${num()}`, x, y, w, h });
     } else if (s[i] === '{' || s[i] === '[') {
       i++;
-      for (;;) {
+      while (i < s.length) {
         cellAt();
         if (s[i++] !== ',') break; // consumes the closing bracket
       }

@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { STATE_DIR } from './paths.js';
 import { watchTarget } from './tmux-watch.js';
+import { journal, errorInfo } from './debug-journal.js';
 
 export const SAVED_FILE = path.join(STATE_DIR, 'saved-windows.json');
 export const ID_OPTION = '@dtmux_id';
@@ -80,7 +81,8 @@ function load() {
       if (validOrder(order)) tabOrders.set(session, [...new Set(order)]);
     }
     return out;
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT') journal('saved.load.error', { error: errorInfo(err) });
     return new Map();
   }
 }
@@ -88,11 +90,16 @@ function load() {
 let saved = load();
 
 function persist(orders = tabOrders) {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const body = { version: 1, savedAt: new Date().toISOString(), sessions: Object.fromEntries(saved), tabOrders: Object.fromEntries(orders) };
-  const tmp = `${SAVED_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n');
-  fs.renameSync(tmp, SAVED_FILE);
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    const body = { version: 1, savedAt: new Date().toISOString(), sessions: Object.fromEntries(saved), tabOrders: Object.fromEntries(orders) };
+    const tmp = `${SAVED_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n');
+    fs.renameSync(tmp, SAVED_FILE);
+  } catch (err) {
+    journal('saved.persist.error', { error: errorInfo(err) });
+    throw err;
+  }
 }
 
 // The toolbar order includes both live and saved window IDs.
@@ -123,6 +130,7 @@ export function takeSaved(session, id) {
   const [entry] = list.splice(i, 1);
   if (!list.length) saved.delete(session);
   persist();
+  journal('saved.take', { session, id, name: entry.name, remaining: list.length });
   savedEvents.emit('change', session);
   return entry;
 }
@@ -145,6 +153,7 @@ export function addSaved(session, entry) {
   list.push(clean(entry));
   saved.set(session, list);
   persist();
+  journal('saved.add', { session, id: entry.id, name: entry.name, count: list.length });
   savedEvents.emit('change', session);
 }
 
@@ -180,5 +189,7 @@ export function saveOnStop(live) {
   }
   saved = next;
   persist();
-  return [...saved.values()].reduce((n, l) => n + l.length, 0);
+  const total = [...saved.values()].reduce((n, l) => n + l.length, 0);
+  journal('saved.saveOnStop', { liveCount: live.length, totalSaved: total, sessions: [...saved.keys()] });
+  return total;
 }

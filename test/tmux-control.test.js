@@ -1,0 +1,288 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import WebSocket from 'ws';
+
+const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmux-proto-state-'));
+const socketName = `dtmux-test-proto-${process.pid}`;
+process.env.DTMUX_STATE_DIR = stateDir;
+process.env.DTMUX_TMUX_SOCKET = socketName;
+process.env.DTMUX_TMUX_BIN = 'tmux';
+
+const { TmuxControl, quote } = await import('../server/tmux-control.js');
+const { paneInputCommand } = await import('../server/tmux-session.js');
+const { startServer } = await import('../server/app.js');
+const { DEBUG_JOURNAL_FILE } = await import('../server/paths.js');
+const { DEBUG_JOURNAL_DEFAULT, isDebugJournalEnabled, journal } = await import('../server/debug-journal.js');
+const { parseLayout } = await import('../public/tmux-util.js');
+
+const hasTmux = spawnSync('tmux', ['-V']).status === 0;
+
+function killTestTmux() {
+  spawnSync('tmux', ['-L', socketName, 'kill-server']);
+}
+
+function readJournal(file = DEBUG_JOURNAL_FILE) {
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+test.after(() => {
+  killTestTmux();
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('parseLayout returns [] instead of throwing on missing or malformed layout', () => {
+  assert.deepEqual(parseLayout(undefined), []);
+  assert.deepEqual(parseLayout(null), []);
+  assert.deepEqual(parseLayout(''), []);
+  assert.deepEqual(parseLayout('not-a-layout'), []);
+});
+
+test('debug journal is enabled by default, writes JSONL in STATE_DIR, respects env override, and rotates', () => {
+  assert.equal(DEBUG_JOURNAL_DEFAULT, true);
+  assert.equal(isDebugJournalEnabled(), true);
+  const customFile = path.join(stateDir, 'custom-journal.jsonl');
+  assert.equal(journal('test.event', { hello: 'world' }, { file: customFile }), true);
+  const rows = readJournal(customFile);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].event, 'test.event');
+  assert.equal(rows[0].hello, 'world');
+  assert.equal(rows[0].pid, process.pid);
+  assert.ok(rows[0].ts);
+
+  // Rotation when file exceeds maxBytes.
+  assert.equal(journal('test.rotate', { payload: 'x'.repeat(200) }, { file: customFile, maxBytes: 10, forceRotateCheck: true }), true);
+  const rotated = path.join(stateDir, 'custom-journal.1.jsonl');
+  assert.ok(fs.existsSync(rotated), 'rotated backup file exists');
+  assert.equal(readJournal(rotated)[0].event, 'test.event');
+  assert.equal(readJournal(customFile)[0].event, 'test.rotate');
+
+  // Env toggle disables journaling cleanly.
+  const prev = process.env.DTMUX_DEBUG_JOURNAL;
+  process.env.DTMUX_DEBUG_JOURNAL = '0';
+  try {
+    assert.equal(isDebugJournalEnabled(), false);
+    assert.equal(journal('test.disabled', {}, { file: customFile }), false);
+    assert.equal(readJournal(customFile).length, 1);
+  } finally {
+    if (prev === undefined) delete process.env.DTMUX_DEBUG_JOURNAL;
+    else process.env.DTMUX_DEBUG_JOURNAL = prev;
+  }
+});
+
+test('TmuxControl stays synchronized across pipelined if-shell keystrokes and refreshes', { skip: !hasTmux }, async () => {
+  killTestTmux();
+  const session = 'sync-if-shell';
+  const tmux = new TmuxControl({ session, cols: 80, rows: 24, cwd: os.tmpdir() });
+  try {
+    await tmux.command('new-window -c ' + quote(os.tmpdir()));
+    const paneLines = await tmux.command('list-panes -s -F "#{pane_id}\t#{window_id}"');
+    const [pane0, win0] = paneLines[0].split('\t');
+    const [pane1, win1] = paneLines[1].split('\t');
+    assert.match(pane0, /^%\d+$/);
+    assert.match(win0, /^@\d+$/);
+    assert.match(pane1, /^%\d+$/);
+    assert.match(win1, /^@\d+$/);
+
+    // Mark win1 as a watch window so pane1's if-shell evaluates FALSE (1 block)
+    // while pane0's if-shell evaluates TRUE (2 blocks).
+    await tmux.command(`set-option -w -t ${win1} @dtmux_watch "host/sess"`);
+
+    const checks = [];
+    for (let i = 0; i < 20; i++) {
+      // Test both runLine (used by sendBytes) and run (auto-delegated for if-shell).
+      const cmd0 = paneInputCommand(pane0, Buffer.from('a'));
+      const cmd0CtrlC = paneInputCommand(pane0, Buffer.from([3]));
+      const cmd1 = paneInputCommand(pane1, Buffer.from('b'));
+      if (i % 2 === 0) {
+        tmux.runLine(cmd0);
+        tmux.runLine(cmd0CtrlC);
+        tmux.runLine(cmd1);
+      } else {
+        tmux.run(cmd0);
+        tmux.run(cmd1);
+      }
+      const targetWin = i % 2 === 0 ? win0 : win1;
+      tmux.run(`select-window -t ${targetWin}`);
+      checks.push(
+        new Promise((resolve, reject) => {
+          tmux.runList(
+            [`list-windows -F ${quote('#{window_id}\t#{window_active}')}`, `list-panes -s -F ${quote('#{pane_id}\t#{window_id}')}`],
+            ([w, p]) => {
+              if (w.err || p.err) return reject(w.err || p.err);
+              resolve({ targetWin, wLines: w.lines.filter(Boolean), pLines: p.lines.filter(Boolean) });
+            },
+          );
+        }),
+      );
+    }
+
+    const results = await Promise.all(checks);
+    for (const { targetWin, wLines, pLines } of results) {
+      assert.equal(wLines.length, 2, `expected 2 windows, got ${JSON.stringify(wLines)}`);
+      for (const l of wLines) assert.match(l, /^@\d+\t[01]$/);
+      const active = wLines.find((l) => l.endsWith('\t1'))?.split('\t')[0] ?? null;
+      assert.equal(active, targetWin, 'active window matches selected window without reply shift');
+      assert.equal(pLines.length, 2, `expected 2 panes, got ${JSON.stringify(pLines)}`);
+      for (const l of pLines) assert.match(l, /^%\d+\t@\d+$/);
+    }
+    assert.equal(tmux.pendingCommands, 0);
+
+    const unexpected = readJournal().filter((e) => e.event === 'tmux.unexpected-reply' && e.session === session);
+    assert.deepEqual(unexpected, [], 'no unexpected/shifted tmux replies');
+  } finally {
+    tmux.close();
+    killTestTmux();
+  }
+});
+
+test('TmuxControl.runList recovers cleanly when tmux aborts a command list on error', { skip: !hasTmux }, async () => {
+  killTestTmux();
+  const session = 'sync-runlist-error';
+  const tmux = new TmuxControl({ session, cols: 80, rows: 24, cwd: os.tmpdir() });
+  try {
+    // 1. Runtime error mid-list (same 5-command shape as snapshot() on a pane that just closed).
+    const snapPromise = new Promise((resolve) => {
+      tmux.runList(
+        [
+          'refresh-client -A "%9999:off"',
+          'display -p -t %9999 "#{pane_id}"',
+          'capture-pane -p -t %9999',
+          'capture-pane -a -p -q -t %9999',
+          'refresh-client -A "%9999:on"',
+        ],
+        resolve,
+      );
+    });
+    // 2. Parse error in first command of a list.
+    const syntaxPromise = new Promise((resolve) => {
+      tmux.runList(['not-a-real-tmux-cmd', 'display -p "SHOULD_NOT_RUN"'], resolve);
+    });
+    // 3. Immediately following valid list-windows + list-panes must get its own exact replies.
+    const refreshPromise = new Promise((resolve) => {
+      tmux.runList(
+        [`list-windows -F ${quote('#{window_id}\t#{window_active}')}`, `list-panes -s -F ${quote('#{pane_id}\t#{window_id}')}`],
+        resolve,
+      );
+    });
+
+    const [snapRes, syntaxRes, [w, p]] = await Promise.all([snapPromise, syntaxPromise, refreshPromise]);
+    assert.equal(snapRes.length, 5);
+    assert.ok(snapRes[2].err, 'capture-pane errored on missing pane');
+    assert.ok(snapRes[3].err, 'aborted trailing command settled with error');
+    assert.ok(snapRes[4].err, 'aborted trailing command settled with error');
+
+    assert.equal(syntaxRes.length, 2);
+    assert.ok(syntaxRes[0].err);
+    assert.ok(syntaxRes[1].err);
+
+    assert.equal(w.err, null);
+    assert.equal(p.err, null);
+    assert.equal(w.lines.filter(Boolean).length, 1);
+    assert.match(w.lines[0], /^@\d+\t1$/);
+    assert.equal(p.lines.filter(Boolean).length, 1);
+    assert.match(p.lines[0], /^%\d+\t@\d+$/);
+    assert.equal(tmux.pendingCommands, 0);
+
+    const errors = readJournal().filter((e) => e.event === 'tmux.command-error' && e.session === session);
+    assert.ok(errors.some((e) => e.mode === 'runList' && e.abortedCount === 2), 'aborted commands are journaled');
+  } finally {
+    tmux.close();
+    killTestTmux();
+  }
+});
+
+test('WebSocket session never loses tabs when keystrokes overlap tab switches', { skip: !hasTmux }, async () => {
+  killTestTmux();
+  const session = 'ws-tabs-stay';
+  const { server, wss } = await startServer({ port: 0 });
+  const { port } = server.address();
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, {
+    headers: { Origin: `http://127.0.0.1:${port}` },
+  });
+  const states = [];
+  const waitFor = (pred, label) =>
+    new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 5000);
+      const check = () => {
+        const hit = pred();
+        if (hit) {
+          clearTimeout(deadline);
+          resolve(hit);
+          return true;
+        }
+        return false;
+      };
+      if (check()) return;
+      const onMsg = () => {
+        if (check()) ws.off('message', onMsg);
+      };
+      ws.on('message', onMsg);
+    });
+
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw);
+    if (msg.t === 'state') states.push(msg);
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    const initial = await waitFor(() => states.find((s) => s.windows.length === 1 && s.panes.length === 1), 'initial state');
+    const win0 = initial.windows[0].id;
+    const pane0 = initial.panes[0].id;
+
+    // Create a second window.
+    ws.send(JSON.stringify({ t: 'new-window' }));
+    const two = await waitFor(() => states.find((s) => s.windows.length === 2 && s.panes.length === 2), 'two windows');
+    const win1 = two.windows.find((w) => w.id !== win0).id;
+
+    // Fire rapid keystrokes interleaved with traced tab switches — the exact pattern
+    // that previously shifted list-windows replies and wiped all live tabs.
+    const traceIds = [];
+    for (let i = 0; i < 10; i++) {
+      ws.send(JSON.stringify({ t: 'in', p: pane0, d: 'echo ok\r' }));
+      const target = i % 2 === 0 ? win0 : win1;
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+      traceIds.push({ id, target });
+      ws.send(JSON.stringify({ t: 'select-window', w: target, trace: { id, verbose: false } }));
+    }
+    const last = traceIds[traceIds.length - 1];
+    const finalState = await waitFor(
+      () => states.find((s) => s.tabSwitch?.id === last.id),
+      'final tab switch state',
+    );
+    assert.equal(finalState.tabSwitch.error, undefined);
+    assert.equal(finalState.tabSwitch.active, last.target);
+
+    for (const st of states) {
+      assert.ok(st.windows.length >= 1, 'no state message ever drops all live tabs');
+      assert.ok(st.windows.some((w) => w.active), 'every state message has an active window');
+      for (const w of st.windows) assert.match(w.id, /^@\d+$/);
+      for (const p of st.panes) assert.match(p.id, /^%\d+$/);
+    }
+
+    // Verify client-log forwarding lands in the debug journal.
+    ws.send(JSON.stringify({ t: 'client-log', kind: 'test-probe', message: 'hello from browser' }));
+    await new Promise((r) => setTimeout(r, 100));
+    const clientLogs = readJournal().filter((e) => e.event === 'session.client-log' && e.kind === 'test-probe');
+    assert.equal(clientLogs.length, 1);
+    assert.equal(clientLogs[0].message, 'hello from browser');
+  } finally {
+    ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    for (const client of wss.clients) client.terminate();
+    await new Promise((resolve) => server.close(resolve));
+    killTestTmux();
+  }
+});
