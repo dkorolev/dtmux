@@ -16,6 +16,7 @@ import { readSnapshot } from './live-snapshot.js';
 import { REMOTE_OPTION, parseRemote, currentRemotes } from './remotes.js';
 import { kindOf, deleteMachine } from './remote-kinds.js';
 import { listMachines, dropMachine } from './machine-ledger.js';
+import { journal, errorInfo } from './debug-journal.js';
 
 // DTMUX_SWEEP_MS: a shorter interval, for trying it out.
 export const SWEEP_MS = Number(process.env.DTMUX_SWEEP_MS) || 2 * 60000;
@@ -54,10 +55,14 @@ export async function sweepMachines(log) {
     if (!machines.length) return unseen.clear();
     remotes = currentRemotes();
   } catch (e) {
+    journal('sweep.skipped', { reason: 'config-or-ledger-error', error: errorInfo(e) });
     return log(`machine sweep skipped: ${e.message}`);
   }
   const keep = await wanted();
-  if (!keep) return log('machine sweep skipped: tmux did not list its windows');
+  if (!keep) {
+    journal('sweep.skipped', { reason: 'tmux-list-failed', ledgerCount: machines.length });
+    return log('machine sweep skipped: tmux did not list its windows');
+  }
   const now = Date.now();
   const missing = machines.filter((m) => !keep.has(key(m.remote, m.host)) && now - m.at > MIN_AGE_MS);
   const before = new Set(unseen);
@@ -65,9 +70,13 @@ export async function sweepMachines(log) {
   for (const m of missing) {
     const k = key(m.remote, m.host);
     unseen.add(k);
-    if (!before.has(k)) continue; // twice in a row before acting
+    if (!before.has(k)) {
+      journal('sweep.unseen', { remote: m.remote, host: m.host, ageMs: now - m.at });
+      continue; // twice in a row before acting
+    }
     const remote = remotes[m.remote];
     if (!remote) {
+      journal('sweep.unconfigured', { remote: m.remote, host: m.host });
       log(`machine sweep: ${k} has no tab, but "${m.remote}" is not in the config any more; left alone`);
       continue;
     }
@@ -77,14 +86,22 @@ export async function sweepMachines(log) {
       if (found.making) continue; // delete it once it is made
       if (found.address && kind.sweep === false) {
         // Left alone (see the kind); said once, not every sweep.
-        if (!leftAlone.has(k)) log(`machine sweep: no tab stands for ${remote.label} ${kind.noun} ${m.host}; left alone (${kind.lifetime(remote)})`);
+        if (!leftAlone.has(k)) {
+          journal('sweep.left-alone', { remote: m.remote, host: m.host, address: found.address });
+          log(`machine sweep: no tab stands for ${remote.label} ${kind.noun} ${m.host}; left alone (${kind.lifetime(remote)})`);
+        }
         leftAlone.add(k);
         continue;
       }
-      if (found.address) await deleteMachine(remote, m.host, 'machine sweep: no tab stands for it, in two sweeps in a row');
+      if (found.address) {
+        journal('sweep.delete', { remote: m.remote, host: m.host, address: found.address });
+        await deleteMachine(remote, m.host, 'machine sweep: no tab stands for it, in two sweeps in a row');
+      }
       dropMachine(m.remote, m.host);
+      journal('sweep.drop', { remote: m.remote, host: m.host, hadAddress: Boolean(found.address) });
       unseen.delete(k);
     } catch (e) {
+      journal('sweep.error', { remote: m.remote, host: m.host, error: errorInfo(e) });
       log(`machine sweep: ${k}: ${e.message}; trying again later`);
     }
   }

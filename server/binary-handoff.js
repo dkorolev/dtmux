@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { STATE_DIR, LOG_FILE } from './paths.js';
+import { journal } from './debug-journal.js';
 
 export const USE_BINARY = path.join(STATE_DIR, 'use-binary');
 
@@ -36,5 +37,6 @@ export function maybeHandoffToBinary() {
     env: process.env,
   });
   child.unref();
+  journal('daemon.handoff-to-binary', { target, childPid: child.pid });
   return true;
 }

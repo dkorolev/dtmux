@@ -14,6 +14,7 @@ export const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const ROTATE_CHECK_EVERY = 200;
 
 let writesSinceCheck = 0;
+let seq = 0;
 let processHandlersInstalled = false;
 
 export function isDebugJournalEnabled() {
@@ -32,6 +33,15 @@ export function errorInfo(err) {
     return out;
   }
   return { message: String(err).slice(0, 1000) };
+}
+
+export function memoryStats() {
+  const m = process.memoryUsage();
+  return {
+    uptimeSec: Math.round(process.uptime()),
+    rssMb: Math.round(m.rss / (1024 * 1024)),
+    heapUsedMb: Math.round(m.heapUsed / (1024 * 1024)),
+  };
 }
 
 function maybeRotate(file, maxBytes) {
@@ -54,7 +64,7 @@ export function journal(event, data = {}, { file = DEBUG_JOURNAL_FILE, maxBytes 
       writesSinceCheck = 0;
       maybeRotate(file, maxBytes);
     }
-    const line = JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, event, ...data }) + '\n';
+    const line = JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, seq: ++seq, event, ...data }) + '\n';
     fs.appendFileSync(file, line);
     return true;
   } catch {

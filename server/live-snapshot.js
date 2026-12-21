@@ -21,6 +21,7 @@ import { branchOf } from './git-branch.js';
 import { REMOTE_FORMAT, parseRemote } from './remotes.js';
 import { WATCH_FORMAT, parseWatch } from './tmux-watch.js';
 import { listPanes, panesOf, windowAgent } from './window-panes.js';
+import { journal } from './debug-journal.js';
 
 export const SNAPSHOT_FILE = path.join(STATE_DIR, 'live-windows.json');
 
@@ -83,19 +84,43 @@ async function runningAgents(sessions) {
   return agents;
 }
 
+let lastSnapshotSig = null;
+
 // Write the snapshot now. Resolves to the number of windows, or null when
 // tmux is not running (the file is then left as it was).
 export async function writeSnapshot() {
+  const started = performance.now();
   const pid = (await run('display', '-p', '#{pid}'))?.trim();
   const sessions = (await run('list-sessions', '-F', '#{session_name}'))?.split('\n').filter(Boolean);
-  if (!pid || !sessions) return null;
+  if (!pid || !sessions) {
+    if (lastSnapshotSig !== 'no-tmux') {
+      lastSnapshotSig = 'no-tmux';
+      journal('snapshot.skipped', { reason: 'no-tmux', hasPid: Boolean(pid), hasSessions: Boolean(sessions) });
+    }
+    return null;
+  }
   const out = await run('list-windows', '-a', '-F', LIVE_FORMAT);
-  if (out === null) return null;
-  const live = parseLive(out, await runningAgents(sessions), await listPanes(TMUX_BIN, tmuxArgs));
+  if (out === null) {
+    journal('snapshot.skipped', { reason: 'list-windows-failed', tmuxPid: pid, sessions });
+    return null;
+  }
+  const agents = await runningAgents(sessions);
+  const live = parseLive(out, agents, await listPanes(TMUX_BIN, tmuxArgs));
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const tmp = `${SNAPSHOT_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ version: 1, at: new Date().toISOString(), tmuxPid: pid, live }, null, 2) + '\n');
   fs.renameSync(tmp, SNAPSHOT_FILE);
+  const sig = `${pid}|${sessions.join(',')}|${live.map((w) => `${w.session}:${w.id || w.name}`).join(',')}`;
+  if (sig !== lastSnapshotSig) {
+    lastSnapshotSig = sig;
+    journal('snapshot.write', {
+      tmuxPid: pid,
+      sessionCount: sessions.length,
+      windowCount: live.length,
+      agentCount: agents.size,
+      elapsedMs: Math.round(performance.now() - started),
+    });
+  }
   return live.length;
 }
 

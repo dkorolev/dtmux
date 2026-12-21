@@ -57,6 +57,8 @@ function summarizeCmd(cmd) {
   return s.length > 160 ? `${s.slice(0, 160)}…` : s;
 }
 
+const SLOW_COMMAND_MS = 500;
+
 export class TmuxControl extends EventEmitter {
   // Attach to `session`, creating it at cols x rows if it does not exist, its
   // first window in `cwd` and, when given, named `windowName` and running
@@ -123,7 +125,7 @@ export class TmuxControl extends EventEmitter {
       cb([]);
       return;
     }
-    this._pending.push({ cmds: [...cmds], results: [], cb });
+    this._pending.push({ cmds: [...cmds], results: [], sentAt: performance.now(), cb });
     this.proc.stdin.write(cmds.join(' ; ') + '\n');
   }
 
@@ -138,7 +140,7 @@ export class TmuxControl extends EventEmitter {
       return;
     }
     const mark = `dtmux-mark-${this._token}-${++this._marks}`;
-    this._pending.push({ mark, line, err: null, lines: [], cb });
+    this._pending.push({ mark, line, err: null, lines: [], sentAt: performance.now(), cb });
     // An empty line would detach this client.
     this.proc.stdin.write(`${line.trim() ? `${line}\n` : ''}display -p ${mark}\n`);
   }
@@ -206,16 +208,37 @@ export class TmuxControl extends EventEmitter {
             p.cb(p.results);
           } else if (p.results.length === p.cmds.length) {
             this._pending.shift();
+            const elapsedMs = Math.round(performance.now() - p.sentAt);
+            if (elapsedMs >= SLOW_COMMAND_MS) {
+              journal('tmux.slow-command', {
+                session: this.session,
+                mode: 'runList',
+                cmd: summarizeCmd(p.cmds[0]),
+                listLen: p.cmds.length,
+                elapsedMs,
+                pendingCount: this.pendingCommands,
+              });
+            }
             p.cb(p.results);
           }
         } else if (!err && lines.length === 1 && lines[0] === p.mark) {
           this._pending.shift();
+          const elapsedMs = Math.round(performance.now() - p.sentAt);
           if (p.err) {
             journal('tmux.command-error', {
               session: this.session,
               mode: 'runLine',
               cmd: summarizeCmd(p.line),
               error: p.err.message,
+              elapsedMs,
+              pendingCount: this.pendingCommands,
+            });
+          } else if (elapsedMs >= SLOW_COMMAND_MS) {
+            journal('tmux.slow-command', {
+              session: this.session,
+              mode: 'runLine',
+              cmd: summarizeCmd(p.line),
+              elapsedMs,
               pendingCount: this.pendingCommands,
             });
           }

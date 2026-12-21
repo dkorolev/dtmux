@@ -17,6 +17,7 @@ import { loadConfig, ConfigError, CONFIG_PATH } from '../server/config.js';
 import { PID_FILE, LOG_FILE, STATE_DIR } from '../server/paths.js';
 import { daemonSpawn, repoRoot } from '../server/locate.js';
 import { SHELLS } from '../server/shell-integration.js';
+import { journal } from '../server/debug-journal.js';
 const HOST = '127.0.0.1';
 const HEALTH_PATH = '/dtmux/health';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -126,11 +127,13 @@ async function start() {
     await sleep(100);
     const up = await probe(port);
     if (up?.app === 'dtmux') {
+      journal('cli.start', { port, daemonPid: up.pid, spawnedPid: child.pid });
       console.log(`dtmux started: http://${HOST}:${port}/  (pid ${up.pid}, log ${LOG_FILE})`);
       return;
     }
     if (child.exitCode !== null) break;
   }
+  journal('cli.start.failed', { port, spawnedPid: child.pid, exitCode: child.exitCode });
   die(`the daemon did not come up; see ${LOG_FILE}`);
 }
 
@@ -153,14 +156,18 @@ async function stop() {
     console.log('dtmux is not running');
     return;
   }
+  const started = Date.now();
+  journal('cli.stop', { targetPid: target.pid });
   process.kill(target.pid, 'SIGTERM');
   for (let i = 0; i < 200; i++) {
     if (!isAlive(target.pid)) {
+      journal('cli.stop.done', { targetPid: target.pid, elapsedMs: Date.now() - started });
       console.log(`dtmux stopped (pid ${target.pid}); its tmux sessions are gone`);
       return;
     }
     await sleep(100);
   }
+  journal('cli.stop.timeout', { targetPid: target.pid, elapsedMs: Date.now() - started });
   die(`pid ${target.pid} is still running after 20s; see ${LOG_FILE}`);
 }
 
@@ -176,13 +183,18 @@ async function restart(full) {
     return start();
   }
   if (full) {
+    journal('cli.restart', { targetPid: target.pid, full: true });
     await stop();
     return start();
   }
   const port = target.port ?? config().port;
+  journal('cli.restart', { targetPid: target.pid, full: false, port });
   process.kill(target.pid, 'SIGUSR2');
   for (let i = 0; i < 50 && isAlive(target.pid); i++) await sleep(100);
+  let killed = false;
   if (isAlive(target.pid)) {
+    killed = true;
+    journal('cli.restart.sigkill', { targetPid: target.pid });
     console.log(`pid ${target.pid} did not hand over in 5s; stopping only it (tmux keeps running)`);
     process.kill(target.pid, 'SIGKILL');
     for (let i = 0; i < 20 && isAlive(target.pid); i++) await sleep(100);
@@ -191,6 +203,7 @@ async function restart(full) {
   for (let i = 0; i < 30; i++) {
     const up = await probe(port);
     if (up?.app === 'dtmux' && up.pid !== target.pid) {
+      journal('cli.restart.done', { prevPid: target.pid, newPid: up.pid, killed });
       console.log(`dtmux restarted: http://${HOST}:${port}/  (pid ${up.pid}; tmux kept running)`);
       return;
     }
