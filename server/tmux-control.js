@@ -8,8 +8,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { journal } from './debug-journal.js';
 
 // dtmux's own copy of tmux, when macos/install.sh made one. macOS treats a
 // tmux server as a program of its own when it asks for privacy permissions
@@ -49,12 +51,19 @@ export function quote(s) {
   return '"' + String(s).replace(/[\\"$]/g, '\\$&') + '"';
 }
 
+function summarizeCmd(cmd) {
+  const s = String(cmd ?? '');
+  if (s.includes('send-keys -H ')) return s.replace(/send-keys -H -t (\S+) [0-9a-f ]+/i, 'send-keys -H -t $1 <redacted>');
+  return s.length > 160 ? `${s.slice(0, 160)}…` : s;
+}
+
 export class TmuxControl extends EventEmitter {
   // Attach to `session`, creating it at cols x rows if it does not exist, its
   // first window in `cwd` and, when given, named `windowName` and running
   // `command` (a shell command) instead of a shell.
   constructor({ session, cols, rows, cwd, windowName, command }) {
     super();
+    this.session = session;
     const env = { ...process.env, TERM: 'xterm-256color' };
     delete env.TMUX; // we may ourselves be running inside tmux
     delete env.TMUX_PANE;
@@ -65,59 +74,71 @@ export class TmuxControl extends EventEmitter {
     );
     this._buf = Buffer.alloc(0);
     this._block = null;
-    this._pending = []; // one { cb } per command, or { mark, ... } for runLine
+    this._pending = []; // { cmds, results, cb } for runList, or { mark, line, err, lines, cb } for runLine
     this._marks = 0;
+    this._token = randomBytes(4).toString('hex');
     this.closed = false;
+    journal('tmux.spawn', { session, childPid: this.proc.pid ?? null, cols, rows, hasCommand: Boolean(command) });
     this.proc.stdout.on('data', (chunk) => this._onData(chunk));
-    this.proc.stderr.on('data', (d) => this.emit('stderr', d.toString()));
+    this.proc.stderr.on('data', (d) => {
+      const text = d.toString();
+      journal('tmux.stderr', { session, text: text.trim().slice(0, 500) });
+      this.emit('stderr', text);
+    });
     this.proc.stdin.on('error', () => {});
     this.proc.on('error', (err) => this._finish(err.message));
     this.proc.on('exit', (code, signal) => this._finish(`tmux exited (${signal ?? code})`));
   }
 
   get pendingCommands() {
-    return this._pending.length;
+    let n = 0;
+    for (const p of this._pending) n += p.mark ? 1 : p.cmds.length - p.results.length;
+    return n;
   }
 
   // Run one command. `cb(err, lines)` runs synchronously when its reply block
   // ends, before any later protocol line is processed. Callers rely on that
   // to switch pane output on at exactly the right point in the stream.
+  // Commands like `if-shell` emit 1 or 2 flag-1 blocks depending on whether
+  // their branch runs, so they are framed with a marker via runLine().
   run(cmd, cb = () => {}) {
+    if (/^\s*if(?:-shell)?(?:\s|$)/.test(cmd)) {
+      this.runLine(cmd, cb);
+      return;
+    }
     this.runList([cmd], ([r]) => cb(r.err, r.lines));
   }
 
   // Run commands as one command list. tmux executes a list without reading
-  // pane output in between, so the list acts as one atomic step.
+  // pane output in between, so the list acts as one atomic step. If any
+  // command in the list fails (%error), tmux aborts the rest of the list and
+  // sends no blocks for the remaining commands; grouping the list as one
+  // pending entry keeps reply matching synchronized.
   runList(cmds, cb = () => {}) {
     if (this.closed) {
       cb(cmds.map(() => ({ err: new Error('tmux control client closed'), lines: [] })));
       return;
     }
-    const results = new Array(cmds.length);
-    let left = cmds.length;
-    cmds.forEach((_, i) =>
-      this._pending.push({
-        cb: (err, lines) => {
-          results[i] = { err, lines };
-          if (--left === 0) cb(results);
-        },
-      }),
-    );
+    if (!cmds.length) {
+      cb([]);
+      return;
+    }
+    this._pending.push({ cmds: [...cmds], results: [], cb });
     this.proc.stdin.write(cmds.join(' ; ') + '\n');
   }
 
-  // Run a command line we did not write, such as a key binding's, which may
-  // hold any number of commands. tmux answers each one separately, so the
-  // replies are collected up to a marker sent on a line of its own (which
-  // runs even when the first line does not parse). `cb(err, lines)` gets the
-  // first error and every output line.
+  // Run a command line that may emit a variable number of flag-1 reply blocks
+  // (such as `if-shell` or a key binding's command). Replies are collected up
+  // to a unique marker sent on a line of its own (which runs even when the
+  // first line does not parse). `cb(err, lines)` gets the first error and
+  // every output line.
   runLine(line, cb = () => {}) {
     if (this.closed) {
       cb(new Error('tmux control client closed'), []);
       return;
     }
-    const mark = `dtmux-mark-${++this._marks}`;
-    this._pending.push({ mark, err: null, lines: [], cb });
+    const mark = `dtmux-mark-${this._token}-${++this._marks}`;
+    this._pending.push({ mark, line, err: null, lines: [], cb });
     // An empty line would detach this client.
     this.proc.stdin.write(`${line.trim() ? `${line}\n` : ''}display -p ${mark}\n`);
   }
@@ -149,16 +170,55 @@ export class TmuxControl extends EventEmitter {
     if (this._block) {
       const head = line.toString('latin1', 0, Math.min(line.length, 64));
       if (head === `%end ${this._block.id}` || head === `%error ${this._block.id}`) {
-        const { flags, lines } = this._block;
+        const { id, flags, lines } = this._block;
         this._block = null;
-        const p = flags === '1' && this._pending[0];
-        if (!p) return;
-        const err = head.startsWith('%error') ? new Error(lines.join('\n') || 'tmux error') : null;
+        if (flags !== '1') return;
+        const isError = head.startsWith('%error');
+        const p = this._pending[0];
+        if (!p) {
+          journal('tmux.unexpected-reply', {
+            session: this.session,
+            blockId: id,
+            ok: !isError,
+            lineCount: lines.length,
+            sample: lines.slice(0, 3).map((l) => l.slice(0, 200)),
+          });
+          return;
+        }
+        const err = isError ? new Error(lines.join('\n') || 'tmux error') : null;
         if (!p.mark) {
-          this._pending.shift();
-          p.cb(err, lines);
+          const step = p.results.length;
+          p.results.push({ err, lines });
+          if (err) {
+            const abortedCount = p.cmds.length - p.results.length;
+            while (p.results.length < p.cmds.length) p.results.push({ err, lines: [] });
+            this._pending.shift();
+            journal('tmux.command-error', {
+              session: this.session,
+              mode: 'runList',
+              cmd: summarizeCmd(p.cmds[step]),
+              step,
+              listLen: p.cmds.length,
+              abortedCount,
+              error: err.message,
+              pendingCount: this.pendingCommands,
+            });
+            p.cb(p.results);
+          } else if (p.results.length === p.cmds.length) {
+            this._pending.shift();
+            p.cb(p.results);
+          }
         } else if (!err && lines.length === 1 && lines[0] === p.mark) {
           this._pending.shift();
+          if (p.err) {
+            journal('tmux.command-error', {
+              session: this.session,
+              mode: 'runLine',
+              cmd: summarizeCmd(p.line),
+              error: p.err.message,
+              pendingCount: this.pendingCommands,
+            });
+          }
           p.cb(p.err, p.lines);
         } else {
           p.err ??= err;
@@ -191,8 +251,15 @@ export class TmuxControl extends EventEmitter {
   _finish(reason) {
     if (this.closed) return;
     this.closed = true;
+    journal('tmux.exit', { session: this.session, reason, pendingCount: this.pendingCommands });
     const err = new Error(reason);
-    for (const p of this._pending.splice(0)) p.cb(err, []);
+    for (const p of this._pending.splice(0)) {
+      if (p.mark) p.cb(err, []);
+      else {
+        while (p.results.length < p.cmds.length) p.results.push({ err, lines: [] });
+        p.cb(p.results);
+      }
+    }
     this.emit('exit', reason);
   }
 }

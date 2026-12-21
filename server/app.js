@@ -10,6 +10,7 @@ import { takeSaved } from './saved-windows.js';
 import { TMUX_SOCKET } from './tmux-control.js';
 import { startCommand } from './locate.js';
 import { VENDOR, readRepoFile, repoFileExists, pageFingerprint, bakedCommit, gitCommit } from './assets.js';
+import { journal, errorInfo } from './debug-journal.js';
 
 // The command the page shows for starting the daemon again once it is gone.
 const START_CMD = startCommand();
@@ -144,6 +145,7 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     // Local, same-origin only: refuse non-loopback sockets, DNS-rebound Host
     // headers, missing/null Origins, and handshakes coming from other sites.
     if (!isLocalRequest(req, { requireOrigin: true })) {
+      journal('ws.rejected', { reason: 'bad-origin', host: req.headers?.host ?? null, origin: req.headers?.origin ?? null });
       ws.close(1008, 'bad origin');
       return;
     }
@@ -151,11 +153,14 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     const cols = Math.max(2, Math.trunc(Number(params.get('cols'))) || 80);
     const rows = Math.max(2, Math.trunc(Number(params.get('rows'))) || 24);
     if (params.get('mode') === 'shell') {
+      ws.on('error', (err) => journal('ws.error', { mode: 'shell', error: errorInfo(err) }));
+      journal('ws.connect', { mode: 'shell', cols, rows });
       attachShellSession(ws, { cols, rows });
       return;
     }
     const session = params.get('session') || DEFAULT_SESSION;
     if (!/^[\w.-]{1,64}$/.test(session)) {
+      journal('ws.rejected', { reason: 'bad-session', session });
       ws.close(1008, 'bad session name');
       return;
     }
@@ -163,14 +168,19 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     // (it shows a button that takes the session back). Two pages at once
     // would each keep their own tab order and push it into tmux in turn.
     const before = owners.get(session);
-    if (before && before.readyState <= 1) {
+    const hadPreviousOwner = Boolean(before && before.readyState <= 1);
+    if (hadPreviousOwner) {
+      journal('ws.taken', { session });
       try {
         before.send(JSON.stringify({ t: 'taken' }));
       } catch {}
       before.close(TAKEN_CODE, 'open in another page');
     }
     owners.set(session, ws);
-    ws.on('close', () => {
+    journal('ws.connect', { session, mode: 'tmux', cols, rows, hadPreviousOwner });
+    ws.on('error', (err) => journal('ws.error', { session, error: errorInfo(err) }));
+    ws.on('close', (code, reason) => {
+      journal('ws.close', { session, code, reason: reason ? String(reason).slice(0, 200) : '' });
       if (owners.get(session) === ws) owners.delete(session);
     });
     attachTmuxSession(ws, { session, cols, rows, commit: readCommit(), build: readBuild(), onStop, onRestart, onSoftRestart });

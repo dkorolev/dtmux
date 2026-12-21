@@ -84,6 +84,7 @@ import { kindOf, deleteMachine } from './remote-kinds.js';
 import { savePastedImage, uploadPaste, pasteDir } from './paste-image.js';
 import { dropMachine } from './machine-ledger.js';
 import { AlertScanner } from './pane-alerts.js';
+import { journal, errorInfo } from './debug-journal.js';
 
 const HISTORY_LINES = 10000; // keep in sync with the browser's scrollback
 // A tab's glow (see pane-alerts.js): "<kind>|<unix secs>|<text, URI-encoded>",
@@ -320,7 +321,14 @@ export function attachTmuxSession(ws, opts) {
   const { session, onStop = () => {}, onRestart = () => {}, onSoftRestart = () => {} } = opts;
   const exists = (cb) => execFile(TMUX_BIN, tmuxArgs('has-session', '-t', `=${session}`), (err) => cb(!err));
   exists((yes) => {
-    if (yes || !savedFor(session).length) return bridge(ws, opts);
+    if (ws.readyState !== ws.OPEN) {
+      journal('session.attach.closed-early', { session, hasSession: yes });
+      return;
+    }
+    const savedCount = savedFor(session).length;
+    const enteringIdle = !yes && savedCount > 0;
+    journal('session.attach', { session, hasSession: yes, savedCount, enteringIdle });
+    if (!enteringIdle) return bridge(ws, opts);
     const send = (msg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
     const onSavedChange = (s) => s === session && sendSavedWindows(session, send);
     let { cols, rows } = opts;
@@ -350,25 +358,39 @@ export function attachTmuxSession(ws, opts) {
       let msg;
       try {
         msg = JSON.parse(raw);
-      } catch {
+      } catch (err) {
+        journal('session.ws.bad-json', { session, idle: true, error: errorInfo(err) });
         return;
       }
-      if (msg.t === 'size' && msg.cols > 1 && msg.rows > 1 && msg.cols < 2000 && msg.rows < 1000) {
-        cols = Math.trunc(msg.cols);
-        rows = Math.trunc(msg.rows);
-      } else if (msg.t === 'tab-order') storeTabOrder(session, msg.order, send);
-      else if (msg.t === 'new-session') start(null);
-      else if (msg.t === 'new-watch') {
-        const entry = newWatch(msg, send);
-        if (entry) start(entry);
-      } else if (msg.t === 'resume' && typeof msg.id === 'string') {
-        const entry = takeSaved(session, msg.id);
-        if (entry) start(entry);
-      } else if (msg.t === 'delete-code') answerDeleteCode(msg, send);
-      else if ((msg.t === 'forget' || msg.t === 'delete-remote') && typeof msg.id === 'string') forgetSaved(session, msg.id, msg.code, send);
-      else if (msg.t === 'stop') onStop();
-      else if (msg.t === 'restart') onRestart();
-      else if (msg.t === 'soft-restart') onSoftRestart();
+      try {
+        if (msg.t === 'size' && msg.cols > 1 && msg.rows > 1 && msg.cols < 2000 && msg.rows < 1000) {
+          cols = Math.trunc(msg.cols);
+          rows = Math.trunc(msg.rows);
+        } else if (msg.t === 'tab-order') storeTabOrder(session, msg.order, send);
+        else if (msg.t === 'new-session') {
+          journal('session.idle.action', { session, action: 'new-session' });
+          start(null);
+        } else if (msg.t === 'new-watch') {
+          const entry = newWatch(msg, send);
+          if (entry) {
+            journal('session.idle.action', { session, action: 'new-watch', id: entry.id });
+            start(entry);
+          }
+        } else if (msg.t === 'resume' && typeof msg.id === 'string') {
+          const entry = takeSaved(session, msg.id);
+          journal('session.idle.action', { session, action: 'resume', id: msg.id, found: Boolean(entry) });
+          if (entry) start(entry);
+        } else if (msg.t === 'delete-code') answerDeleteCode(msg, send);
+        else if ((msg.t === 'forget' || msg.t === 'delete-remote') && typeof msg.id === 'string') {
+          journal('session.idle.action', { session, action: msg.t, id: msg.id });
+          forgetSaved(session, msg.id, msg.code, send);
+        } else if (msg.t === 'client-log') recordClientLog(session, msg);
+        else if (msg.t === 'stop') onStop();
+        else if (msg.t === 'restart') onRestart();
+        else if (msg.t === 'soft-restart') onSoftRestart();
+      } catch (err) {
+        journal('session.ws.handler-error', { session, idle: true, msgType: msg?.t, error: errorInfo(err) });
+      }
     }
     ws.on('message', onMessage);
     ws.on('close', leave);
@@ -378,11 +400,26 @@ export function attachTmuxSession(ws, opts) {
   });
 }
 
+function recordClientLog(session, msg) {
+  const kind = typeof msg.kind === 'string' ? msg.kind.slice(0, 64) : 'unknown';
+  const message = typeof msg.message === 'string' ? msg.message.slice(0, 1000) : undefined;
+  const stack = typeof msg.stack === 'string' ? msg.stack.slice(0, 4000) : undefined;
+  let details;
+  if (msg.details && typeof msg.details === 'object') {
+    try {
+      const encoded = JSON.stringify(msg.details);
+      details = encoded.length <= 2000 ? msg.details : { truncated: encoded.slice(0, 2000) };
+    } catch {}
+  }
+  journal('session.client-log', { session, kind, ...(message ? { message } : {}), ...(stack ? { stack } : {}), ...(details ? { details } : {}) });
+}
+
 // `first`: a saved window to start a new session with. `reopen`: a saved
 // window to open in the (existing) session once attached.
 function bridge(ws, opts) {
   const { session, commit = '', build = '', onStop = () => {}, onRestart = () => {}, onSoftRestart = () => {}, first = null, reopen = [] } = opts;
   let { cols, rows } = opts;
+  journal('session.bridge.start', { session, firstId: first?.id ?? null, reopenCount: reopen.length, cols, rows });
   const firstRemote = first?.remote ?? null;
   // A saved window to start the session with: its first pane's directory
   // now, the rest of it (panes, notes, agents) once attached.
@@ -450,8 +487,10 @@ function bridge(ws, opts) {
     // A session that ended with saved windows left (its last window was
     // disconnected, say) goes back to idle: the dotted tabs, nothing started.
     execFile(TMUX_BIN, tmuxArgs('has-session', '-t', `=${session}`), (err) => {
+      const backToIdle = Boolean(err) && savedFor(session).length > 0;
+      journal('session.bridge.exit', { session, reason, sessionGone: Boolean(err), backToIdle, wsOpen: ws.readyState === ws.OPEN });
       if (ws.readyState !== ws.OPEN) return;
-      if (err && savedFor(session).length) {
+      if (backToIdle) {
         detach();
         attachTmuxSession(ws, { ...opts, cols, rows, first: null, reopen: [] });
         return;
@@ -467,9 +506,13 @@ function bridge(ws, opts) {
   // slot in the hook array, so a hook of your ~/.tmux.conf stays.
   tmux.run(`set-hook -g after-split-window[77] ${quote(SPLIT_HOOK)}`);
   tmux.run('display -p "#{client_name}\t#{prefix}"', (err, lines) => {
-    if (err) return;
+    if (err) {
+      journal('session.bridge.hello-error', { session, error: err.message });
+      return;
+    }
     const [name, prefix] = lines[0].split('\t');
     clientName = name;
+    journal('session.bridge.hello', { session, clientName: name, prefix, savedCount: savedFor(session).length });
     send({ t: 'hello', session, prefix, commit, build, remotes: remotesForPage() });
     sendSavedWindows(session, send, true);
   });
@@ -632,6 +675,7 @@ function bridge(ws, opts) {
 
   function logSwitch(stage, details) {
     console.log('[dtmux tab switch]', JSON.stringify({ session, stage, ...details }));
+    journal('session.tab-switch', { session, stage, ...details });
   }
 
   function finishSwitch(stage) {
@@ -733,20 +777,62 @@ function bridge(ws, opts) {
     }, 10);
   }
 
+  let invalidRefreshStreak = 0;
+  let lastViewSignature = '';
+
   function refresh() {
     const trace = tabSwitch?.repliedAt != null ? tabSwitch : null;
     const refreshStarted = trace ? performance.now() : null;
     if (trace) trace.stage = 'refreshing state';
     tmux.runList([`list-windows -F ${quote(WINDOW_FORMAT)}`, `list-panes -s -F ${quote(PANE_FORMAT)}`], ([w, p]) => {
       if (w.err || p.err) {
+        journal('session.refresh.error', {
+          session,
+          wErr: w.err?.message ?? null,
+          pErr: p.err?.message ?? null,
+          pendingCommands: tmux.pendingCommands,
+        });
         if (trace && trace === tabSwitch) {
           reportSwitch('refresh failed', { error: (w.err ?? p.err).message });
           finishSwitch('failed');
         }
         return;
       }
-      const windows = w.lines.filter(Boolean).map((l) => {
-        let [id, index, active, layout, uid, remote, watchVal, alert, ...name] = l.split('\t');
+      const wLines = w.lines.filter(Boolean);
+      const pLines = p.lines.filter(Boolean);
+      const parsedWindows = wLines.map((l) => {
+        const [id, index, active, layout, uid, remote, watchVal, alert, ...name] = l.split('\t');
+        return { id, index, active, layout, uid, remote, watchVal, alert, name };
+      });
+      const parsedPanes = pLines.map((l) => {
+        const [id, window, active, width, height, cmd] = l.split('\t');
+        return { id, window, active, width, height, cmd };
+      });
+      const badWindow = parsedWindows.find((x) => !isWindowId(x.id) || typeof x.layout !== 'string' || !x.layout.includes(','));
+      const badPane = parsedPanes.find((x) => !isPaneId(x.id) || !isWindowId(x.window));
+      if (!parsedWindows.length || badWindow || badPane) {
+        invalidRefreshStreak++;
+        const reason = !parsedWindows.length ? 'empty-windows' : badWindow ? 'invalid-window-line' : 'invalid-pane-line';
+        journal('session.refresh.invalid', {
+          session,
+          reason,
+          streak: invalidRefreshStreak,
+          wLinesCount: wLines.length,
+          pLinesCount: pLines.length,
+          sampleW: wLines.slice(0, 3).map((l) => l.slice(0, 200)),
+          sampleP: pLines.slice(0, 3).map((l) => l.slice(0, 200)),
+          pendingCommands: tmux.pendingCommands,
+        });
+        if (trace && trace === tabSwitch) {
+          reportSwitch('refresh failed', { error: `Invalid tmux refresh (${reason})` });
+          finishSwitch('failed');
+        }
+        if (invalidRefreshStreak <= 3 && !tmux.closed) scheduleRefresh();
+        return;
+      }
+      invalidRefreshStreak = 0;
+
+      const windows = parsedWindows.map(({ id, index, active, layout, uid, remote, watchVal, alert, name }) => {
         // Every window gets a long unique id the first time we see it, so a
         // saved window can be told apart from any other after a restart.
         if (!uid) {
@@ -756,14 +842,34 @@ function bridge(ws, opts) {
         const where = parseRemote(remote); // upSince: null while the VM is being made
         return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), alert: parseAlert(alert), name: name.join('\t') };
       });
-      const list = p.lines.filter(Boolean).map((l) => {
-        const [id, window, active, width, height, cmd] = l.split('\t');
-        return { id, window, active: active === '1', width: Number(width), height: Number(height), cmd };
-      });
+      const list = parsedPanes.map(({ id, window, active, width, height, cmd }) => ({
+        id,
+        window,
+        active: active === '1',
+        width: Number(width),
+        height: Number(height),
+        cmd,
+      }));
+      const prevWindowCount = view.windows.length;
+      const prevPaneCount = view.panes.length;
+      const activeWin = windows.find((window) => window.active)?.id ?? null;
+      const sig = `${activeWin}|${windows.map((x) => `${x.id}:${x.uid}`).join(',')}|${list.map((x) => x.id).join(',')}`;
+      if (sig !== lastViewSignature) {
+        lastViewSignature = sig;
+        journal('session.refresh.changed', {
+          session,
+          prevWindowCount,
+          windowCount: windows.length,
+          prevPaneCount,
+          paneCount: list.length,
+          activeWindow: activeWin,
+          windows: windows.map((x) => ({ id: x.id, uid: x.uid, name: x.name, active: x.active })),
+        });
+      }
       view = { windows, panes: list };
       const state = { t: 'state', windows, panes: list };
       if (trace && trace === tabSwitch) {
-        const active = windows.find((window) => window.active)?.id ?? null;
+        const active = activeWin;
         Object.assign(trace.details, {
           active,
           refreshWaitMs: Math.max(0, Math.round(refreshStarted - trace.repliedAt)),
@@ -803,7 +909,9 @@ function bridge(ws, opts) {
         `capture-pane -a -p -e -q -t ${id}`,
         `refresh-client -A ${quote(`${id}:on`)}`,
       ],
-      ([, modes, screen, saved]) => {
+      ([pause, modes, screen, saved, resume]) => {
+        const err = pause.err || modes.err || screen.err || resume.err;
+        if (err) journal('session.snapshot.error', { session, paneId: id, error: err.message });
         const pane = panes.get(id);
         if (!pane) return;
         if (!modes.err && modes.lines.length)
@@ -820,6 +928,7 @@ function bridge(ws, opts) {
   ws.on('message', onMessage);
   ws.on('close', detach);
   function detach() {
+    journal('session.bridge.detach', { session, windowCount: view.windows.length, paneCount: view.panes.length, pendingCommands: tmux.pendingCommands });
     ws.off('message', onMessage);
     ws.off('close', detach);
     savedEvents.off('change', onSavedChange);
@@ -833,9 +942,17 @@ function bridge(ws, opts) {
     let msg;
     try {
       msg = JSON.parse(raw);
-    } catch {
+    } catch (err) {
+      journal('session.ws.bad-json', { session, idle: false, error: errorInfo(err) });
       return;
     }
+    try {
+      handleMessage(msg);
+    } catch (err) {
+      journal('session.ws.handler-error', { session, idle: false, msgType: msg?.t, error: errorInfo(err) });
+    }
+  }
+  function handleMessage(msg) {
     switch (msg.t) {
       case 'in':
         if (isPaneId(msg.p) && panes.has(msg.p) && typeof msg.d === 'string') {
@@ -888,30 +1005,46 @@ function bridge(ws, opts) {
         break;
       }
       case 'new-window':
+        journal('session.window.action', { session, action: 'new-window' });
         tmux.run('new-window -c "#{pane_current_path}"');
         break;
       case 'new-watch': {
         const entry = newWatch(msg, send);
-        if (entry) openSaved(entry);
+        if (entry) {
+          journal('session.window.action', { session, action: 'new-watch', id: entry.id });
+          openSaved(entry);
+        }
         break;
       }
       case 'new-remote':
-        if (typeof msg.name === 'string') newRemote(msg.name);
+        if (typeof msg.name === 'string') {
+          journal('session.window.action', { session, action: 'new-remote', name: msg.name });
+          newRemote(msg.name);
+        }
         break;
       case 'open':
         openExternal(msg.url);
         break;
       case 'resume':
-        if (typeof msg.id === 'string') resumeSaved(msg.id);
+        if (typeof msg.id === 'string') {
+          journal('session.window.action', { session, action: 'resume', id: msg.id });
+          resumeSaved(msg.id);
+        }
         break;
       case 'tab-order':
         storeTabOrder(session, msg.order, send);
         break;
       case 'reorder':
-        if (Array.isArray(msg.ws) && msg.ws.length < 1000 && msg.ws.every(isWindowId)) reorder(msg.ws);
+        if (Array.isArray(msg.ws) && msg.ws.length < 1000 && msg.ws.every(isWindowId)) {
+          journal('session.window.action', { session, action: 'reorder', count: msg.ws.length });
+          reorder(msg.ws);
+        }
         break;
       case 'disconnect':
-        if (isWindowId(msg.w)) disconnectWindow(msg.w);
+        if (isWindowId(msg.w)) {
+          journal('session.window.action', { session, action: 'disconnect', w: msg.w });
+          disconnectWindow(msg.w);
+        }
         break;
       case 'info':
         if (isWindowId(msg.w))
@@ -924,11 +1057,18 @@ function bridge(ws, opts) {
         break;
       case 'forget':
       case 'delete-remote':
+        journal('session.window.action', { session, action: msg.t, w: msg.w ?? null, id: msg.id ?? null });
         if (isWindowId(msg.w)) closeWindow(msg.w, msg.code);
         else if (typeof msg.id === 'string') forgetSaved(session, msg.id, msg.code, send);
         break;
       case 'close':
-        if (isWindowId(msg.w)) closeWindow(msg.w, msg.code);
+        if (isWindowId(msg.w)) {
+          journal('session.window.action', { session, action: 'close', w: msg.w });
+          closeWindow(msg.w, msg.code);
+        }
+        break;
+      case 'client-log':
+        recordClientLog(session, msg);
         break;
       case 'stop':
         onStop();
@@ -1283,9 +1423,12 @@ function bridge(ws, opts) {
 
   // Raw bytes into a pane, bypassing tmux's key handling. xterm.js has already
   // encoded them for whatever modes the program in the pane asked for.
+  // paneInputCommand() wraps send-keys in if-shell -F, which emits 2 flag-1
+  // reply blocks when the condition is true and 1 when false; runLine() frames
+  // it with a marker so the control-mode reply queue never shifts out of sync.
   function sendBytes(id, bytes) {
     for (let i = 0; i < bytes.length; i += SEND_CHUNK) {
-      tmux.run(paneInputCommand(id, bytes.subarray(i, i + SEND_CHUNK)));
+      tmux.runLine(paneInputCommand(id, bytes.subarray(i, i + SEND_CHUNK)));
     }
   }
 }
