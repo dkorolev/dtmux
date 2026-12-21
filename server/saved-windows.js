@@ -112,6 +112,7 @@ export function saveTabOrder(session, order) {
   if (previous?.length === next.length && next.every((id, i) => id === previous[i])) return;
   persist(new Map(tabOrders).set(session, next));
   tabOrders.set(session, next);
+  journal('saved.tab-order', { session, prevCount: previous?.length ?? 0, count: next.length });
 }
 
 // Every saved window of every session.
@@ -141,9 +142,11 @@ export function takeSaved(session, id) {
 export function renameSaved(session, id, name) {
   const entry = (saved.get(session) ?? []).find((e) => e.id === id);
   if (!entry) return false;
+  const prevName = entry.name;
   entry.name = name;
   entry.autoName = false;
   persist();
+  journal('saved.rename', { session, id, prevName, name });
   savedEvents.emit('change', session);
   return true;
 }

@@ -272,12 +272,21 @@ test('WebSocket session never loses tabs when keystrokes overlap tab switches', 
       for (const p of st.panes) assert.match(p.id, /^%\d+$/);
     }
 
-    // Verify client-log forwarding lands in the debug journal.
+    // Verify client-log forwarding lands in the debug journal with monotonic seq.
     ws.send(JSON.stringify({ t: 'client-log', kind: 'test-probe', message: 'hello from browser' }));
     await new Promise((r) => setTimeout(r, 100));
-    const clientLogs = readJournal().filter((e) => e.event === 'session.client-log' && e.kind === 'test-probe');
+    const entries = readJournal();
+    for (let i = 1; i < entries.length; i++) {
+      assert.equal(typeof entries[i].seq, 'number');
+      assert.ok(entries[i].seq > entries[i - 1].seq, 'journal seq is strictly increasing');
+    }
+    const clientLogs = entries.filter((e) => e.event === 'session.client-log' && e.kind === 'test-probe');
     assert.equal(clientLogs.length, 1);
     assert.equal(clientLogs[0].message, 'hello from browser');
+
+    // Verify structural tmux control-mode notifications are journaled.
+    const notifyEvents = entries.filter((e) => e.event === 'tmux.notify');
+    assert.ok(notifyEvents.length > 0, 'structural tmux notifications are recorded');
   } finally {
     ws.close();
     await new Promise((r) => setTimeout(r, 50));
@@ -285,4 +294,29 @@ test('WebSocket session never loses tabs when keystrokes overlap tab switches', 
     await new Promise((resolve) => server.close(resolve));
     killTestTmux();
   }
+});
+
+test('debug journal: memoryStats and saved-windows mutations are journaled', async () => {
+  const { memoryStats } = await import('../server/debug-journal.js');
+  const { addSaved, renameSaved, saveTabOrder } = await import('../server/saved-windows.js');
+
+  const stats = memoryStats();
+  assert.equal(typeof stats.uptimeSec, 'number');
+  assert.equal(typeof stats.rssMb, 'number');
+  assert.equal(typeof stats.heapUsedMb, 'number');
+  assert.ok(stats.rssMb > 0 && stats.heapUsedMb > 0);
+
+  saveTabOrder('test-sess', ['id-1', 'id-2']);
+  addSaved('test-sess', { id: 'id-1', name: 'old-tab', autoName: false, dir: '/tmp' });
+  assert.equal(renameSaved('test-sess', 'id-1', 'renamed-tab'), true);
+
+  const entries = readJournal();
+  const orderEntry = entries.find((e) => e.event === 'saved.tab-order' && e.session === 'test-sess');
+  assert.ok(orderEntry, 'saved.tab-order event recorded');
+  assert.equal(orderEntry.count, 2);
+
+  const renameEntry = entries.find((e) => e.event === 'saved.rename' && e.id === 'id-1');
+  assert.ok(renameEntry, 'saved.rename event recorded');
+  assert.equal(renameEntry.prevName, 'old-tab');
+  assert.equal(renameEntry.name, 'renamed-tab');
 });

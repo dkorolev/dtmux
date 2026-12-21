@@ -28,7 +28,8 @@ import { listPanes, agentsByPane } from './window-panes.js';
 import { sweepMachines, SWEEP_MS } from './machine-sweep.js';
 import { daemonSpawn } from './locate.js';
 import { maybeHandoffToBinary } from './binary-handoff.js';
-import { journal, errorInfo, installProcessErrorJournal } from './debug-journal.js';
+import { journal, errorInfo, installProcessErrorJournal, memoryStats } from './debug-journal.js';
+import { bakedCommit, gitCommit } from './assets.js';
 
 const port = Number(process.argv[2]);
 const restarted = process.argv[3] === '--restarted';
@@ -48,7 +49,19 @@ const HANDOVER_VERSION = 1;
 process.title = 'dtmux';
 const log = (msg) => console.log(`${new Date().toISOString()} [${process.pid}] ${msg}`);
 installProcessErrorJournal(log);
-journal('daemon.start', { port, restarted, sea: isSea(), tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION, stateDir: STATE_DIR, savedWindows: allSaved().length });
+journal('daemon.start', {
+  port,
+  restarted,
+  sea: isSea(),
+  commit: bakedCommit() ?? gitCommit(),
+  nodeVersion: process.version,
+  tmuxBin: TMUX_BIN,
+  tmuxSocket: TMUX_SOCKET,
+  session: DEFAULT_SESSION,
+  stateDir: STATE_DIR,
+  savedWindows: allSaved().length,
+  ...memoryStats(),
+});
 
 let server, wss;
 let stopping = false;
@@ -99,7 +112,7 @@ function shutdown(signal, { restart = false, soft = false } = {}) {
     return;
   }
   stopping = true;
-  journal('daemon.shutdown', { signal, restart, soft, wsClients: wss?.clients?.size ?? 0 });
+  journal('daemon.shutdown', { signal, restart, soft, wsClients: wss?.clients?.size ?? 0, ...memoryStats() });
   log(`${signal}: stopping`);
   // Never hang on the way out.
   setTimeout(() => {
@@ -300,6 +313,7 @@ setInterval(async () => {
   try {
     await sweepMachines(log);
   } catch (e) {
+    journal('daemon.sweep.error', { error: errorInfo(e) });
     log(`machine sweep: ${e.message}`);
   }
   sweepBusy = false;

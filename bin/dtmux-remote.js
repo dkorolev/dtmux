@@ -28,6 +28,7 @@ import { sshArgs, KNOWN_HOSTS, reconnectDelay } from '../server/remote-ssh.js';
 import { ENDED_MARKER, DEFAULT_ATTACH } from '../server/remote-config.js';
 import { shellQuote } from '../server/agent-resume.js';
 import { GATHER, parseGather, agentsFrom, restoreScript, writeCommand, TAKE_LOST, parseLost } from '../server/remote-agents.js';
+import { journal, errorInfo } from '../server/debug-journal.js';
 
 const [name, firstHost, ...flags] = process.argv.slice(2);
 const flag = (f) => (flags.includes(f) ? flags[flags.indexOf(f) + 1] ?? null : null);
@@ -72,6 +73,7 @@ async function interactive(read) {
 async function main() {
   waitingForConnection(true);
   if (!name || !host) throw new Error('usage: dtmux-remote.js <remote> <host> [--new | --addr <address> [--up <secs>]]');
+  journal('remote.helper.start', { remote: name, host, pane: process.env.TMUX_PANE ?? null, mayCreate, hasAddr: Boolean(flag('--addr')) });
   remote = loadConfig().remotes?.[name];
   if (!remote) throw new Error(`No remote "${name}" in ${process.env.DTMUX_CONFIG || '~/.dtmux.yaml'} (remotes: ...).`);
   kind = kindOf(remote);
@@ -98,6 +100,7 @@ async function main() {
     } catch (e) {
       if (!transient(e)) throw e;
       const wait = 8000 + Math.round(4000 * Math.random()); // tabs that lost it together try again apart
+      journal('remote.helper.transient-error', { remote: name, host, pane: process.env.TMUX_PANE ?? null, error: errorInfo(e), retryMs: wait });
       warn(`Lost touch with the controller (${e.message}); trying again in ${Math.round(wait / 1000)}s…`);
       await sleep(wait);
     }
@@ -143,6 +146,8 @@ async function waiting(promise, tell) {
 // recorded, then the helper exits.
 async function make() {
   making = true;
+  const started = Date.now();
+  journal('remote.helper.make.start', { remote: name, host, pane: process.env.TMUX_PANE ?? null });
   try {
     if (!kind.namedByCreate) recordMachine(name, host);
     const m = await kind.create(remote, host, say);
@@ -152,6 +157,13 @@ async function make() {
       host = m.host;
       adopt(host);
     }
+    journal('remote.helper.make.done', {
+      remote: name,
+      host: m.host,
+      address: m.address,
+      pane: process.env.TMUX_PANE ?? null,
+      elapsedMs: Date.now() - started,
+    });
     return m;
   } finally {
     making = false;
@@ -260,6 +272,7 @@ async function connect(address, fresh, { probe = false } = {}) {
         clearTimeout(first);
         clearTimeout(learn);
         snapping?.stop();
+        journal('remote.helper.ssh-exit', { remote: name, host, address, pane: process.env.TMUX_PANE ?? null, code, tries });
       }
       if (code !== 255) {
         // ssh came back on its own: the machine's tmux ended or was only
@@ -270,6 +283,7 @@ async function connect(address, fresh, { probe = false } = {}) {
         // (out of memory, a tool's `tmux kill-server`), keeps the machine,
         // and you choose: deleting takes the files with it.
         const state = await remoteTmux(base);
+        journal('remote.helper.tmux-state', { remote: name, host, address, pane: process.env.TMUX_PANE ?? null, code, state });
         const what = `${remote.label} ${kind.noun} ${host}`;
         if (state === 'exited' && code === 0) {
           say(`The last shell on ${what} exited.`);
@@ -330,6 +344,7 @@ async function connect(address, fresh, { probe = false } = {}) {
 // machine, which closes the tab (d). The page shows the same choices as
 // buttons on the tab (see the window option).
 async function ended(why) {
+  journal('remote.helper.ended', { remote: name, host, pane: process.env.TMUX_PANE ?? null, why });
   tmux('set-option', '-w', '@dtmux_remote_state', 'ended');
   try {
     for (;;) {
@@ -593,6 +608,7 @@ async function finish() {
 }
 
 main().catch(async (err) => {
+  journal('remote.helper.fatal', { remote: name, host, pane: process.env.TMUX_PANE ?? null, error: errorInfo(err) });
   warn(err.message);
   await finish();
 });

@@ -141,6 +141,18 @@ const STRUCTURAL = new Set([
   'pane-mode-changed',
 ]);
 
+// Notifications logged to the debug journal (low-volume structural/error events).
+const LOGGED_NOTIFICATIONS = new Set([
+  'window-add',
+  'window-close',
+  'unlinked-window-close',
+  'session-window-changed',
+  'session-changed',
+  'pane-mode-changed',
+  'message',
+  'config-error',
+]);
+
 // Pane modes draw only on tmux's own screen, which control mode never shows.
 // A pane left in one swallows typing invisibly, so they are cancelled.
 const MODE_NOTICES = {
@@ -171,24 +183,30 @@ async function deleteTabMachine(where, why, send) {
   try {
     remote = currentRemotes()[where.name];
   } catch (err) {
+    journal('remote.delete.error', { remote: where.name, host: where.host, why, error: errorInfo(err) });
     send({ t: 'notice', text: err.message, kind: 'bad' });
     return false;
   }
   if (!remote) {
+    journal('remote.delete.error', { remote: where.name, host: where.host, why, error: 'missing-remote-config' });
     send({ t: 'notice', text: `No remote "${where.name}" in ~/.dtmux.yaml: ${where.host} was not deleted.`, kind: 'bad' });
     return false;
   }
   const kind = kindOf(remote);
+  const started = Date.now();
+  journal('remote.delete.start', { remote: where.name, host: where.host, why });
   send({ t: 'notice', text: `Deleting ${remote.label} ${kind.noun} ${where.host}…` });
   try {
     await deleteMachine(remote, where.host, `page: ${why}`);
   } catch (err) {
+    journal('remote.delete.error', { remote: where.name, host: where.host, why, elapsedMs: Date.now() - started, error: errorInfo(err) });
     send({ t: 'notice', text: `Could not delete ${where.host}: ${err.message}`, kind: 'bad' });
     return false;
   }
   try {
     dropMachine(where.name, where.host);
   } catch {} // the sweep drops it once it sees the machine gone
+  journal('remote.delete.done', { remote: where.name, host: where.host, why, elapsedMs: Date.now() - started });
   send({ t: 'notice', text: `Deleted ${remote.label} ${kind.noun} ${where.host}.` });
   return true;
 }
@@ -474,6 +492,7 @@ function bridge(ws, opts) {
     noteAlerts(paneId, data);
   });
   tmux.on('notify', (name, rest) => {
+    if (LOGGED_NOTIFICATIONS.has(name)) journal('tmux.notify', { session, name, rest: rest.slice(0, 200) });
     // A remote tab's helper changed its window options (see remotes.js).
     if (STRUCTURAL.has(name) || (name === 'subscription-changed' && rest.startsWith('dtmux-remote '))) scheduleRefresh();
     if (name === 'pane-mode-changed' && isPaneId(rest)) leaveMode(rest);
@@ -645,12 +664,15 @@ function bridge(ws, opts) {
     let tries = 0;
     const check = () => {
       if (answered || tmux.closed) return;
-      if (tries === 0)
+      if (tries === 0) {
+        journal('session.wedge.detected', { session, clientName, pendingCommands: tmux.pendingCommands });
         send({
           t: 'notice',
           text: 'That tmux key opened a menu or overlay the browser cannot show, so it was closed.',
         });
+      }
       if (tries === UNWEDGE_KEYS.length) {
+        journal('session.wedge.failed', { session, clientName, tries });
         send({ t: 'notice', text: 'tmux stopped responding to this page. Try reloading.', kind: 'bad' });
         return;
       }
@@ -659,7 +681,10 @@ function bridge(ws, opts) {
     // tmux can answer a probe sent right behind the keys before the overlay
     // takes over the client, so probe a moment later.
     setTimeout(() => {
-      tmux.run('display -p ""', () => (answered = true));
+      tmux.run('display -p ""', () => {
+        answered = true;
+        if (tries > 0) journal('session.wedge.unwedged', { session, clientName, tries });
+      });
       setTimeout(check, 400);
     }, 150);
   }
@@ -901,6 +926,7 @@ function bridge(ws, opts) {
   // its output. Output is paused around the capture so the snapshot and the
   // stream meet exactly, with no gap and no duplicate.
   function snapshot(id) {
+    const started = performance.now();
     tmux.runList(
       [
         `refresh-client -A ${quote(`${id}:off`)}`,
@@ -910,8 +936,19 @@ function bridge(ws, opts) {
         `refresh-client -A ${quote(`${id}:on`)}`,
       ],
       ([pause, modes, screen, saved, resume]) => {
+        const elapsedMs = Math.round(performance.now() - started);
         const err = pause.err || modes.err || screen.err || resume.err;
-        if (err) journal('session.snapshot.error', { session, paneId: id, error: err.message });
+        if (err) journal('session.snapshot.error', { session, paneId: id, elapsedMs, error: err.message });
+        else if (!modes.lines.length || elapsedMs >= 200) {
+          journal('session.snapshot.done', {
+            session,
+            paneId: id,
+            elapsedMs,
+            hasModes: modes.lines.length > 0,
+            screenLines: screen.lines.length,
+            savedLines: saved.lines.length,
+          });
+        }
         const pane = panes.get(id);
         if (!pane) return;
         if (!modes.err && modes.lines.length)
@@ -1157,7 +1194,10 @@ function bridge(ws, opts) {
     if (closing.has(w) || deletingWindows.has(w)) return;
     const format = ['#{window_id}', `#{${ID_OPTION}}`, '#{automatic-rename}', '#{pane_current_path}', REMOTE_FORMAT, WATCH_FORMAT, '#{window_name}'].join('\t');
     tmux.run(`display -p -t ${w} ${quote(format)}`, async (err, lines) => {
-      if (err || !lines[0]) return;
+      if (err || !lines[0]) {
+        journal('session.disconnect.skip', { session, w, error: err?.message ?? 'empty-display' });
+        return;
+      }
       const [id, uid, auto, dir, remoteVal, watchVal, ...name] = lines[0].split('\t');
       const remote = parseRemote(remoteVal);
       const watch = parseWatch(watchVal);
@@ -1170,9 +1210,10 @@ function bridge(ws, opts) {
       const win = remote || watch ? null : (await listPanes(TMUX_BIN, tmuxArgs, w)).get(w);
       const agent = (win && windowAgent(win, byPane)) ?? agents.find((a) => a.active) ?? agents[0];
       const where = agent?.dir || dir;
+      const savedId = uid || newWindowId();
       addSaved(session, {
         ...panesOf(win, byPane),
-        id: uid || newWindowId(),
+        id: savedId,
         name: name.join('\t'),
         autoName: auto === '1',
         dir: where,
@@ -1182,7 +1223,9 @@ function bridge(ws, opts) {
         watch,
       });
       execFile(TMUX_BIN, tmuxArgs('kill-window', '-t', w), (e, _o, stderr) => {
-        if (e && !/can't find window/.test(stderr)) send({ t: 'notice', text: `Could not close the window: ${stderr.trim() || e.message}`, kind: 'bad' });
+        const killErr = e && !/can't find window/.test(stderr) ? stderr.trim() || e.message : null;
+        journal('session.disconnect.done', { session, w, savedId, name: name.join('\t'), paneCount: win?.panes?.length ?? 1, agentCount: agents.length, killErr });
+        if (killErr) send({ t: 'notice', text: `Could not close the window: ${killErr}`, kind: 'bad' });
       });
     });
   }
@@ -1216,8 +1259,10 @@ function bridge(ws, opts) {
   function killWindow(w) {
     return new Promise((resolve) => {
       execFile(TMUX_BIN, tmuxArgs('kill-window', '-t', w), (err, _out, stderr) => {
-        if (err && !/can't find window/.test(stderr)) {
-          send({ t: 'notice', text: `Could not close the window: ${stderr.trim() || err.message}`, kind: 'bad' });
+        const msg = err && !/can't find window/.test(stderr) ? stderr.trim() || err.message : null;
+        if (msg) {
+          journal('session.kill-window.error', { session, w, error: msg });
+          send({ t: 'notice', text: `Could not close the window: ${msg}`, kind: 'bad' });
         }
         resolve();
       });
@@ -1242,7 +1287,10 @@ function bridge(ws, opts) {
         `new-window -n ${quote(entry.name)} ${quote(watchCommand(entry.watch))}`,
         `set-option -w ${ID_OPTION} ${quote(entry.id)}`,
         ...watchOptions(entry.watch),
-      ], ([made]) => made.err && send({ t: 'notice', text: `Could not open watcher: ${made.err.message}`, kind: 'bad' }));
+      ], ([made]) => {
+        journal('session.open-saved.done', { session, id: entry.id, kind: 'watch', name: entry.name, error: made.err?.message ?? null });
+        if (made.err) send({ t: 'notice', text: `Could not open watcher: ${made.err.message}`, kind: 'bad' });
+      });
       return;
     }
     if (entry.remote) return openRemote(entry.remote, entry.id, entry.name);
@@ -1253,8 +1301,12 @@ function bridge(ws, opts) {
     tmux.runList(
       [`new-window -P -F "#{window_id} #{pane_id}" -c ${quote(plan.dirs[0])}${name}`, `set-option -w ${ID_OPTION} ${quote(entry.id)}`],
       ([made]) => {
-        if (made.err) return send({ t: 'notice', text: `Could not reopen "${entry.name}": ${made.err.message}`, kind: 'bad' });
+        if (made.err) {
+          journal('session.open-saved.done', { session, id: entry.id, kind: 'local', name: entry.name, error: made.err.message });
+          return send({ t: 'notice', text: `Could not reopen "${entry.name}": ${made.err.message}`, kind: 'bad' });
+        }
         const [win, first] = String(made.lines[0]).split(' ');
+        journal('session.open-saved.done', { session, id: entry.id, kind: 'local', name: entry.name, win, first, paneCount: plan.dirs.length });
         fillWindow(entry, plan, win, first);
       },
     );
@@ -1306,6 +1358,7 @@ function bridge(ws, opts) {
         [`split-window -d -P -F "#{pane_id}" -t ${ids[ids.length - 1]} -c ${quote(dirs[ids.length])}`, `select-layout -t ${win} tiled`],
         ([split]) => {
           if (split.err) {
+            journal('session.fill-window.split-error', { session, id: entry.id, win, created: ids.length, wanted: dirs.length, error: split.err.message });
             send({ t: 'notice', text: `"${entry.name}" came back with ${ids.length} of its ${dirs.length} panes: ${split.err.message}`, kind: 'bad', p: first });
             return finish();
           }
@@ -1326,7 +1379,10 @@ function bridge(ws, opts) {
         `set-option -w ${REMOTE_OPTION} ${quote(remoteValue(where))}`,
         'set-option -p @dtmux_connecting 1',
       ],
-      ([made]) => made.err && send({ t: 'notice', text: `Could not open "${name}": ${made.err.message}`, kind: 'bad' }),
+      ([made]) => {
+        journal('session.open-remote.done', { session, id, remote: where.name, host: where.host, create, pane: made.err ? null : String(made.lines[0] ?? '').trim(), error: made.err?.message ?? null });
+        if (made.err) send({ t: 'notice', text: `Could not open "${name}": ${made.err.message}`, kind: 'bad' });
+      },
     );
   }
   function newRemote(name) {

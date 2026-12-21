@@ -70,14 +70,31 @@ export function startTmuxMode({ container, toolbar, params }) {
   };
   let clientLogSent = 0;
   let clientLogResetAt = Date.now() + 60_000;
+  const queuedClientLogs = []; // events captured while offline, flushed on next ws.onopen
   function reportClientLog(kind, { message, stack, details } = {}) {
     const now = Date.now();
     if (now > clientLogResetAt) {
       clientLogSent = 0;
       clientLogResetAt = now + 60_000;
     }
-    if (++clientLogSent > 30) return;
-    send({ t: 'client-log', kind, ...(message ? { message: String(message) } : {}), ...(stack ? { stack: String(stack) } : {}), ...(details ? { details } : {}) });
+    if (++clientLogSent > 60) return;
+    const payload = {
+      t: 'client-log',
+      kind,
+      ...(message ? { message: String(message) } : {}),
+      ...(stack ? { stack: String(stack) } : {}),
+      details: { at: new Date(now).toISOString(), ...(details ?? {}) },
+    };
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    } else {
+      if (queuedClientLogs.length >= 20) queuedClientLogs.shift();
+      queuedClientLogs.push(payload);
+    }
+  }
+  function flushClientLogs() {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !queuedClientLogs.length) return;
+    for (const payload of queuedClientLogs.splice(0)) ws.send(JSON.stringify(payload));
   }
   window.addEventListener('error', (ev) => {
     reportClientLog('window-error', {
@@ -91,6 +108,16 @@ export function startTmuxMode({ container, toolbar, params }) {
     reportClientLog('unhandled-rejection', {
       message: reason instanceof Error ? reason.message : String(reason),
       stack: reason instanceof Error ? reason.stack : undefined,
+    });
+  });
+  document.addEventListener('visibilitychange', () => {
+    reportClientLog('page-visibility', {
+      details: {
+        visibility: document.visibilityState,
+        liveCount: liveWindows.length,
+        savedCount: savedWindows.length,
+        wsState: ws?.readyState ?? null,
+      },
     });
   });
   const openExternal = (url) => send({ t: 'open', url });
@@ -121,15 +148,19 @@ export function startTmuxMode({ container, toolbar, params }) {
       if (retry) {
         clearTimeout(retry.overlayTimer);
         stage.querySelector('.tmux-overlay')?.remove();
+        reportClientLog('page-reconnected', {
+          details: { offlineMs: Date.now() - retry.startedAt, attempts: retry.attempts, reason: retry.reason || '' },
+        });
       }
       retry = null;
       canRestart = true; // "+" waits for hello: an idle page has no session yet
       toolbar.setStatus('connected', 'ok');
+      flushClientLogs();
     };
     ws.onclose = (ev) => {
       tabDebug.disconnected();
       if (ev.code === TAKEN_CODE) showTaken();
-      else if (!ended) retryConnect(ev.reason);
+      else if (!ended) retryConnect(ev.reason, ev.code);
     };
     ws.onerror = () => {
       if (!retry) toolbar.setStatus('error', 'bad');
@@ -158,6 +189,7 @@ export function startTmuxMode({ container, toolbar, params }) {
           if (reloadIfStale(msg.build)) return;
           setRemotes(msg.remotes);
           showIdle(msg.session);
+          reportClientLog('page-idle', { details: { build: msg.build, savedCount: savedWindows.length, grid } });
           break;
         case 'hello':
           if (reloadIfStale(msg.build)) return;
@@ -173,6 +205,7 @@ export function startTmuxMode({ container, toolbar, params }) {
           toolbar.setTitle(
             `tmux session "${msg.session}" · prefix ${prefix ?? 'none'} · ${grid.cols}×${grid.rows}${commit ? ` · ${commit}` : ''}\nRight-click: selection mode, restart`,
           );
+          reportClientLog('page-hello', { details: { build: msg.build, commit, grid, visibility: document.visibilityState } });
           break;
         case 'state': {
           const receivedAt = performance.now();
@@ -260,6 +293,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       sessionStorage.setItem('dtmux.reloadedAt', String(Date.now()));
     } catch {}
     ended = true; // the socket closing now is ours
+    reportClientLog('page-reload-stale', { details: { mine, build } });
     ws.close();
     location.reload();
     return true;
@@ -271,8 +305,11 @@ export function startTmuxMode({ container, toolbar, params }) {
   // usually back before then.
   const OVERLAY_DELAY_MS = 1500;
   const RESTART_OVERLAY_DELAY_MS = 15000;
-  function retryConnect(reason) {
+  function retryConnect(reason, code) {
     if (!retry) {
+      reportClientLog('page-reconnecting', {
+        details: { code: code ?? null, reason: reason || '', prevLiveCount: liveWindows.length, prevSavedCount: savedWindows.length },
+      });
       // The panes stay on screen, dimmed: after a soft restart the same tmux
       // panes come back and these terminals pick up where they were.
       resetView({ keepPanes: true });
@@ -281,11 +318,12 @@ export function startTmuxMode({ container, toolbar, params }) {
       const restarting = reason === 'dtmux restarting';
       const stopped = reason === 'dtmux stopping';
       toolbar.setStatus(restarting ? 'restarting…' : stopped ? 'stopped' : 'reconnecting…', restarting ? '' : 'bad');
-      retry = {};
+      retry = { startedAt: Date.now(), attempts: 0, reason: reason || '' };
       // A restart asked for shows only "restarting…" up top (closing coding
       // agents first can take seconds); the explanation comes if it lasts.
       retry.overlayTimer = setTimeout(() => showRetryOverlay(stopped || restarting), restarting ? RESTART_OVERLAY_DELAY_MS : OVERLAY_DELAY_MS);
     }
+    retry.attempts++;
     setTimeout(connect, RETRY_MS);
   }
   function showRetryOverlay(stopped) {
@@ -1113,7 +1151,10 @@ export function startTmuxMode({ container, toolbar, params }) {
       } else if (t.kind === 'saved') {
         pending.set(key, t.w);
         setTimeout(() => {
-          if (pending.delete(key)) renderTabs(); // it never came: show it as saved again
+          if (pending.delete(key)) {
+            reportClientLog('pending-resume-timeout', { details: { id: key, name: t.w.name } });
+            renderTabs(); // it never came: show it as saved again
+          }
         }, 10000);
         send({ t: 'resume', id: key });
         renderTabs();
@@ -1259,7 +1300,12 @@ export function startTmuxMode({ container, toolbar, params }) {
                   : 'Save this window and close it; a coding agent in it is closed first and resumes when you tap the dotted tab',
               () => {
                 closingTabs.add(key);
-                setTimeout(() => closingTabs.delete(key) && renderTabs(), 10000);
+                setTimeout(() => {
+                  if (closingTabs.delete(key)) {
+                    reportClientLog('disconnect-timeout', { details: { id: key, w: t.w.id, name: t.w.name } });
+                    renderTabs();
+                  }
+                }, 10000);
                 send({ t: 'disconnect', w: t.w.id });
                 renderTabs();
               },

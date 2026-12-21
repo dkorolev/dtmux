@@ -13,6 +13,7 @@ import { TmuxControl, TMUX_BIN, tmuxArgs } from './tmux-control.js';
 import { sessionPanes } from './pane-info.js';
 import { findResumeHint } from './resume-hint.js';
 import { resumeCommand } from './agent-resume.js';
+import { journal } from './debug-journal.js';
 
 const TIMEOUT_MS = 5000;
 const POLL_MS = 250;
@@ -32,6 +33,12 @@ const panesOf = (session, target) =>
 export async function closeAgents(session, { target = null, log = () => {} } = {}) {
   const agents = (await panesOf(session, target)).filter((p) => p.running?.agent);
   if (!agents.length) return [];
+  journal('agents.close.start', {
+    session,
+    target,
+    count: agents.length,
+    agents: agents.map((a) => ({ pane: a.id, window: a.window, agent: a.running.agent })),
+  });
   const size = (await tmux('display', '-p', '-t', `=${session}:`, '#{window_width}\t#{window_height}')) ?? '';
   const [cols, rows] = size.split('\t').map(Number);
   const out = new Map(agents.map((a) => [a.id, '']));
@@ -61,7 +68,7 @@ export async function closeAgents(session, { target = null, log = () => {} } = {
   if (agents.some((a) => !hints.has(a.id))) await sleep(300);
   control.close();
   if (left.length) log(`${left.length} agent(s) did not leave in ${TIMEOUT_MS / 1000}s: ${left.join(' ')}`);
-  return agents.map((a) => ({
+  const outList = agents.map((a) => ({
     pane: a.id,
     window: a.window,
     active: a.active,
@@ -69,4 +76,14 @@ export async function closeAgents(session, { target = null, log = () => {} } = {
     agent: a.running.agent,
     command: resumeCommand(a.running.agent, a.running.args, hints.get(a.id) ?? null),
   }));
+  journal('agents.close.done', {
+    session,
+    target,
+    elapsedMs: Date.now() - started,
+    count: outList.length,
+    hintCount: hints.size,
+    resumedCount: outList.filter((a) => a.command).length,
+    leftPanes: left,
+  });
+  return outList;
 }
