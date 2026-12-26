@@ -69,7 +69,7 @@ import { parseBinding, fillTemplate } from './tmux-bindings.js';
 import { findResumeHint } from './resume-hint.js';
 import { windowInfo } from './pane-info.js';
 import { closeAgents } from './agent-close.js';
-import { branchOf, restoreBranch } from './git-branch.js';
+import { recordBranches, restoreBranch } from './git-branch.js';
 import { savedFor, allSaved, takeSaved, addSaved, renameSaved, savedEvents, newWindowId, ID_OPTION, tabOrderFor, saveTabOrder } from './saved-windows.js';
 import { issueDeleteCode, takeDeleteCode } from './delete-codes.js';
 import { REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCRIPTION, parseRemote, remoteValue, currentRemotes, newHost, remoteCommand } from './remotes.js';
@@ -112,6 +112,7 @@ const PANE_FORMAT = [
   '#{pane_active}',
   '#{pane_width}',
   '#{pane_height}',
+  '#{history_size}',
   '#{pane_current_command}',
 ].join('\t');
 const MODE_FORMAT = [
@@ -465,6 +466,8 @@ function bridge(ws, opts) {
       fillWindow(first, firstPlan, win, pane);
     });
   const panes = new Map(); // pane id -> { ready }
+  const waitingForSnapshot = new Set();
+  let capturing = 0;
   let view = { windows: [], panes: [] }; // the last list-windows / list-panes, for a paste's machine
   const tails = new Map(); // pane id -> recent plain text, for resume hints
   const jobs = new Map(); // pane id -> { scanner, started, command }: see noteAlerts
@@ -708,6 +711,7 @@ function bridge(ws, opts) {
     if (!trace) return;
     tabSwitch = null;
     clearTimeout(trace.timer);
+    if (waitingForSnapshot.size) setImmediate(startSnapshots);
     const details = switchDetails(trace);
     if (trace.verbose || details.elapsedMs >= 500 || details.error) logSwitch(stage, details);
     return details;
@@ -830,8 +834,8 @@ function bridge(ws, opts) {
         return { id, index, active, layout, uid, remote, watchVal, alert, name };
       });
       const parsedPanes = pLines.map((l) => {
-        const [id, window, active, width, height, cmd] = l.split('\t');
-        return { id, window, active, width, height, cmd };
+        const [id, window, active, width, height, history, cmd] = l.split('\t');
+        return { id, window, active, width, height, history: Number(history), cmd };
       });
       const badWindow = parsedWindows.find((x) => !isWindowId(x.id) || typeof x.layout !== 'string' || !x.layout.includes(','));
       const badPane = parsedPanes.find((x) => !isPaneId(x.id) || !isWindowId(x.window));
@@ -908,18 +912,36 @@ function bridge(ws, opts) {
       for (const id of panes.keys()) {
         if (!live.has(id)) {
           panes.delete(id);
+          waitingForSnapshot.delete(id);
           tails.delete(id);
           jobs.delete(id);
           forgetPane(id);
         }
       }
-      for (const pane of list) {
-        if (!panes.has(pane.id)) {
-          panes.set(pane.id, { ready: false });
-          snapshot(pane.id);
-        }
+      // Short histories first among the hidden panes. Leave the tab and
+      // pane order sent to the browser alone.
+      const added = parsedPanes.filter((p) => !panes.has(p.id));
+      for (const pane of added.sort((a, b) => a.history - b.history)) {
+        panes.set(pane.id, { ready: false });
+        waitingForSnapshot.add(pane.id);
       }
+      startSnapshots();
     });
+  }
+
+  // A reconnect needs five commands and up to 10,000 lines per pane. Keep
+  // room for keystrokes and tab switches between captures. Look up the
+  // visible window again after each reply in case the user switched tabs.
+  function startSnapshots() {
+    if (tabSwitch || tmux.closed || ws.readyState !== ws.OPEN) return;
+    while (waitingForSnapshot.size && capturing < 2) {
+      const active = view.windows.find((w) => w.active)?.id;
+      const visible = view.panes.filter((p) => p.window === active && waitingForSnapshot.has(p.id));
+      const id = (visible.find((p) => p.active) ?? visible[0])?.id ?? waitingForSnapshot.values().next().value;
+      waitingForSnapshot.delete(id);
+      capturing++;
+      snapshot(id);
+    }
   }
 
   // Send a pane's scrollback, screen and terminal modes, then start streaming
@@ -950,14 +972,15 @@ function bridge(ws, opts) {
           });
         }
         const pane = panes.get(id);
-        if (!pane) return;
-        if (!modes.err && modes.lines.length)
+        if (pane && !modes.err && modes.lines.length)
           send({
             t: 'init',
             p: id,
             d: Buffer.from(buildInit(id, modes.lines[0], screen.lines, saved.lines)).toString('base64'),
           });
-        pane.ready = true;
+        if (pane) pane.ready = true;
+        capturing--;
+        startSnapshots();
       },
     );
   }
@@ -1205,23 +1228,24 @@ function bridge(ws, opts) {
       closing.add(w);
       // Programs in a remote tmux keep running after the local viewer closes.
       const agents = remote || watch ? [] : await closeAgents(session, { target: w, log: (m) => console.log(`[${session}] ${m}`) });
-      closing.delete(w);
       const byPane = agentsByPane(agents);
       const win = remote || watch ? null : (await listPanes(TMUX_BIN, tmuxArgs, w)).get(w);
       const agent = (win && windowAgent(win, byPane)) ?? agents.find((a) => a.active) ?? agents[0];
       const where = agent?.dir || dir;
       const savedId = uid || newWindowId();
-      addSaved(session, {
+      const entry = {
         ...panesOf(win, byPane),
         id: savedId,
         name: name.join('\t'),
         autoName: auto === '1',
         dir: where,
-        branch: remote || watch ? null : branchOf(where),
         agent: agent?.command ? { name: agent.agent, command: agent.command } : null,
         remote,
         watch,
-      });
+      };
+      await recordBranches([entry]);
+      closing.delete(w);
+      addSaved(session, entry);
       execFile(TMUX_BIN, tmuxArgs('kill-window', '-t', w), (e, _o, stderr) => {
         const killErr = e && !/can't find window/.test(stderr) ? stderr.trim() || e.message : null;
         journal('session.disconnect.done', { session, w, savedId, name: name.join('\t'), paneCount: win?.panes?.length ?? 1, agentCount: agents.length, killErr });

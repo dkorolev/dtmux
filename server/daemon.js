@@ -25,6 +25,7 @@ import { saveOnStop, allSaved } from './saved-windows.js';
 import { closeAgents } from './agent-close.js';
 import { LIVE_FORMAT, parseLive, writeSnapshot, readSnapshot, dropSnapshot } from './live-snapshot.js';
 import { listPanes, agentsByPane } from './window-panes.js';
+import { recordBranches } from './git-branch.js';
 import { sweepMachines, SWEEP_MS } from './machine-sweep.js';
 import { daemonSpawn } from './locate.js';
 import { maybeHandoffToBinary } from './binary-handoff.js';
@@ -239,7 +240,7 @@ async function saveWindows(done) {
   const agents = agentsByPane(found); // pane id -> the agent to resume there
   if (agents.size) log(`closed ${agents.size} coding agent(s) to resume later`);
   const windows = await listPanes(TMUX_BIN, tmuxArgs);
-  execFile(TMUX_BIN, tmuxArgs('list-windows', '-a', '-F', LIVE_FORMAT), (err, out, stderr) => {
+  execFile(TMUX_BIN, tmuxArgs('list-windows', '-a', '-F', LIVE_FORMAT), async (err, out, stderr) => {
     let live = [];
     let usedSnapshot = false;
     if (err) {
@@ -252,8 +253,12 @@ async function saveWindows(done) {
         usedSnapshot = true;
         log(`tmux is gone; saving the ${live.length} window(s) open at ${snap.at}`);
       }
-    } else live = parseLive(out, agents, windows);
+    }
     try {
+      if (!err) {
+        live = parseLive(out, agents, windows);
+        await recordBranches(live);
+      }
       const savedCount = saveOnStop(live);
       journal('daemon.save-windows', { sessions, closedAgents: agents.size, liveCount: live.length, savedCount, usedSnapshot });
       log(`saved ${savedCount} window(s) for later (${live.length} were open)`);
@@ -297,7 +302,7 @@ setInterval(async () => {
   if (stopping || snapshotBusy) return;
   snapshotBusy = true;
   try {
-    await writeSnapshot();
+    await writeSnapshot(() => stopping);
   } catch (e) {
     journal('daemon.snapshot.error', { error: errorInfo(e) });
     log(`snapshot: ${e.message}`);

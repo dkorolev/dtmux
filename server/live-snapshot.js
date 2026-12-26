@@ -17,7 +17,7 @@ import { STATE_DIR } from './paths.js';
 import { ID_OPTION } from './saved-windows.js';
 import { sessionPanes } from './pane-info.js';
 import { resumeCommand } from './agent-resume.js';
-import { branchOf } from './git-branch.js';
+import { recordBranches } from './git-branch.js';
 import { REMOTE_FORMAT, parseRemote } from './remotes.js';
 import { WATCH_FORMAT, parseWatch } from './tmux-watch.js';
 import { listPanes, panesOf, windowAgent } from './window-panes.js';
@@ -40,6 +40,7 @@ export const LIVE_FORMAT = [
 // `list-windows -a -F LIVE_FORMAT` output -> saveOnStop items. `agents`:
 // pane id -> { window, active, dir, agent, command }, the agent to resume
 // there; `windows`: listPanes' map (window-panes.js), for every pane.
+// Parse without starting any processes. recordBranches fills in branches.
 export function parseLive(out, agents = new Map(), windows = new Map()) {
   return out
     .split('\n')
@@ -57,7 +58,7 @@ export function parseLive(out, agents = new Map(), windows = new Map()) {
         id,
         autoName: auto === '1',
         dir,
-        branch: where || watch ? null : branchOf(dir),
+        branch: null,
         agent: agent?.command ? { name: agent.agent, command: agent.command } : null,
         remote: where,
         watch,
@@ -74,7 +75,11 @@ const run = (...args) =>
 async function runningAgents(sessions) {
   const agents = new Map();
   for (const s of sessions) {
-    const panes = await new Promise((resolve) => sessionPanes(TMUX_BIN, tmuxArgs, s, (err, list) => resolve(err ? [] : list)));
+    // This is background work. Give ps more time than a tooltip or close
+    // request so a busy machine doesn't lose its agents' resume commands.
+    const panes = await new Promise((resolve) =>
+      sessionPanes(TMUX_BIN, tmuxArgs, s, (err, list) => resolve(err ? [] : list), { psTimeout: 8000 }),
+    );
     for (const p of panes) {
       if (!p.running?.agent) continue;
       const command = resumeCommand(p.running.agent, p.running.args, null);
@@ -88,7 +93,7 @@ let lastSnapshotSig = null;
 
 // Write the snapshot now. Resolves to the number of windows, or null when
 // tmux is not running (the file is then left as it was).
-export async function writeSnapshot() {
+export async function writeSnapshot(stopping = () => false) {
   const started = performance.now();
   const pid = (await run('display', '-p', '#{pid}'))?.trim();
   const sessions = (await run('list-sessions', '-F', '#{session_name}'))?.split('\n').filter(Boolean);
@@ -106,6 +111,9 @@ export async function writeSnapshot() {
   }
   const agents = await runningAgents(sessions);
   const live = parseLive(out, agents, await listPanes(TMUX_BIN, tmuxArgs));
+  await recordBranches(live);
+  // A clean stop may have already removed the snapshot while Git ran.
+  if (stopping()) return null;
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const tmp = `${SNAPSHOT_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ version: 1, at: new Date().toISOString(), tmuxPid: pid, live }, null, 2) + '\n');
