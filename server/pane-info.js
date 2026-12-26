@@ -36,7 +36,7 @@ export function agentOf(args) {
   return null;
 }
 
-// `ps -A -o pid=,pgid=,tpgid=,etime=,tty=,args=` output, as rows.
+// `ps -o pid=,pgid=,tpgid=,etime=,tty=,args=` output, as rows.
 export function parsePs(text) {
   const rows = [];
   for (const line of text.split('\n')) {
@@ -78,10 +78,25 @@ export function tildify(dir) {
   return dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir;
 }
 
+// Asking for the arguments of every process on a busy machine can take
+// longer than the scan's timeout. Only these terminals can match a pane.
+function paneProcesses(panes, timeout, cb) {
+  const ttys = panes.map((p) => p.tty?.replace(/^\/dev\//, '')).filter(Boolean);
+  if (!ttys.length) return cb([]);
+  const fields = 'pid=,pgid=,tpgid=,etime=,tty=,args=';
+  const opts = { maxBuffer: 16 << 20, timeout };
+  execFile('ps', ['-t', ttys.join(','), '-o', fields], opts, (err, out) => {
+    // Some ps implementations reject the list if a tty has since closed.
+    if (err && !err.killed && typeof err.code === 'number') {
+      execFile('ps', ['-A', '-o', fields], opts, (e, all) => cb(e ? [] : parsePs(all)));
+    } else cb(err ? [] : parsePs(out));
+  });
+}
+
 // Every pane of a session (or one window: `target` "@3"), with what runs in
 // it, through the tmux command line: for when no control client is at hand.
 // cb(err, [{ id, window, active, tty, dir, ...describePane }]).
-export function sessionPanes(tmuxBin, tmuxArgs, target, cb) {
+export function sessionPanes(tmuxBin, tmuxArgs, target, cb, { psTimeout = 3000 } = {}) {
   const format = ['#{pane_id}', '#{window_id}', '#{pane_active}', '#{pane_tty}', '#{pane_pid}', '#{pane_current_path}'].join('\t');
   const scope = target.startsWith('@') ? ['-t', target] : ['-s', '-t', `=${target}`];
   execFile(tmuxBin, tmuxArgs('list-panes', ...scope, '-F', format), (err, out) => {
@@ -90,8 +105,7 @@ export function sessionPanes(tmuxBin, tmuxArgs, target, cb) {
       const [id, window, active, tty, pid, ...dir] = l.split('\t');
       return { id, window, active: active === '1', tty, shellPid: Number(pid), dir: dir.join('\t') };
     });
-    execFile('ps', ['-A', '-o', 'pid=,pgid=,tpgid=,etime=,tty=,args='], { maxBuffer: 16 << 20, timeout: 3000 }, (psErr, psOut) => {
-      const rows = psErr ? [] : parsePs(psOut);
+    paneProcesses(panes, psTimeout, (rows) => {
       cb(null, panes.map((p) => ({ ...p, ...describePane(p, rows), path: p.dir })));
     });
   });
@@ -106,8 +120,7 @@ export function windowInfo(tmux, windowId, cb) {
       const [id, active, tty, pid, ...dir] = l.split('\t');
       return { id, active: active === '1', tty, shellPid: Number(pid), dir: dir.join('\t') };
     });
-    execFile('ps', ['-A', '-o', 'pid=,pgid=,tpgid=,etime=,tty=,args='], { maxBuffer: 16 << 20, timeout: 3000 }, (psErr, out) => {
-      const rows = psErr ? [] : parsePs(out);
+    paneProcesses(panes, 3000, (rows) => {
       cb(null, panes.map((p) => ({ id: p.id, active: p.active, ...describePane(p, rows) })));
     });
   });

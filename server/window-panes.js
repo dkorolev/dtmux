@@ -10,7 +10,6 @@
 // and keeps `dir` / `agent` of its active pane, as for a one-pane window.
 // A remote tab's window has one pane here (its panes live on the machine).
 import { execFile } from 'node:child_process';
-import { branchOf } from './git-branch.js';
 
 export const PANES_FORMAT = ['#{window_id}', '#{window_layout}', '#{pane_id}', '#{pane_active}', '#{pane_current_path}'].join('\t');
 
@@ -39,15 +38,14 @@ export function listPanes(tmuxBin, tmuxArgs, target = null) {
 export const agentsByPane = (found) => new Map(found.filter((a) => a.command).map((a) => [a.pane, a]));
 
 // What a saved entry keeps of a window's panes: { panes, layout, activePane }
-// for more than one pane, else {}. `agents`: from agentsByPane.
+// for more than one pane, else {}. `agents`: from agentsByPane. The caller
+// records branches for the whole save together (see recordBranches).
 export function panesOf(win, agents = new Map()) {
   if (!win || win.panes.length < 2) return {};
   const panes = win.panes.map((p) => {
     const a = agents.get(p.id);
     const dir = a?.dir || p.dir;
     const out = { dir };
-    const branch = branchOf(dir);
-    if (branch) out.branch = branch;
     if (a?.command) out.agent = { name: a.agent, command: a.command };
     return out;
   });

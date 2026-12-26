@@ -69,7 +69,7 @@ import { parseBinding, fillTemplate } from './tmux-bindings.js';
 import { findResumeHint } from './resume-hint.js';
 import { windowInfo } from './pane-info.js';
 import { closeAgents } from './agent-close.js';
-import { branchOf, restoreBranch } from './git-branch.js';
+import { recordBranches, restoreBranch } from './git-branch.js';
 import { savedFor, allSaved, takeSaved, addSaved, renameSaved, savedEvents, newWindowId, ID_OPTION, tabOrderFor, saveTabOrder } from './saved-windows.js';
 import { issueDeleteCode, takeDeleteCode } from './delete-codes.js';
 import { REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCRIPTION, parseRemote, remoteValue, currentRemotes, newHost, remoteCommand } from './remotes.js';
@@ -1205,23 +1205,24 @@ function bridge(ws, opts) {
       closing.add(w);
       // Programs in a remote tmux keep running after the local viewer closes.
       const agents = remote || watch ? [] : await closeAgents(session, { target: w, log: (m) => console.log(`[${session}] ${m}`) });
-      closing.delete(w);
       const byPane = agentsByPane(agents);
       const win = remote || watch ? null : (await listPanes(TMUX_BIN, tmuxArgs, w)).get(w);
       const agent = (win && windowAgent(win, byPane)) ?? agents.find((a) => a.active) ?? agents[0];
       const where = agent?.dir || dir;
       const savedId = uid || newWindowId();
-      addSaved(session, {
+      const entry = {
         ...panesOf(win, byPane),
         id: savedId,
         name: name.join('\t'),
         autoName: auto === '1',
         dir: where,
-        branch: remote || watch ? null : branchOf(where),
         agent: agent?.command ? { name: agent.agent, command: agent.command } : null,
         remote,
         watch,
-      });
+      };
+      await recordBranches([entry]);
+      closing.delete(w);
+      addSaved(session, entry);
       execFile(TMUX_BIN, tmuxArgs('kill-window', '-t', w), (e, _o, stderr) => {
         const killErr = e && !/can't find window/.test(stderr) ? stderr.trim() || e.message : null;
         journal('session.disconnect.done', { session, w, savedId, name: name.join('\t'), paneCount: win?.panes?.length ?? 1, agentCount: agents.length, killErr });
