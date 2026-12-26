@@ -200,6 +200,45 @@ test('TmuxControl.runList recovers cleanly when tmux aborts a command list on er
   }
 });
 
+test('reconnecting initializes the active pane first and every other pane once', { skip: !hasTmux }, async () => {
+  killTestTmux();
+  const session = 'reconnect-priority';
+  const args = ['-L', socketName, '-f', '/dev/null', 'new-session', '-d', '-s', session, 'cat'];
+  for (let i = 1; i < 6; i++) args.push(';', 'new-window', '-t', `${session}:`, 'cat');
+  execFileSync('tmux', args);
+  const { server, wss } = await startServer({ port: 0 });
+  const { port } = server.address();
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, {
+    headers: { Origin: `http://127.0.0.1:${port}` },
+  });
+  try {
+    const initialized = [];
+    let initial;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for pane histories')), 15000);
+      ws.once('error', reject);
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw);
+        if (msg.t === 'state') initial ??= msg;
+        if (msg.t === 'init') initialized.push(msg.p);
+        if (initialized.length === 6) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    const active = initial.windows.find((w) => w.active);
+    const pane = initial.panes.find((p) => p.window === active.id && p.active);
+    assert.notEqual(pane.id, initial.panes[0].id);
+    assert.equal(initialized[0], pane.id);
+    assert.deepEqual(initialized.sort(), initial.panes.map((p) => p.id).sort());
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    await new Promise((resolve) => server.close(resolve));
+    killTestTmux();
+  }
+});
+
 test('WebSocket session never loses tabs when keystrokes overlap tab switches', { skip: !hasTmux }, async () => {
   killTestTmux();
   const session = 'ws-tabs-stay';
