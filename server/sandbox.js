@@ -215,16 +215,50 @@ export async function checkChoice(v, remote, { expandHome, signIns = signinsFor,
 const loaderInput = ({ proxy, key }, address) =>
   `egress-proxy 1\naddress ${address}\nport ${proxy.port}\nuser ${proxy.user}\nhostkey ${proxy.hostKey}\nexit ${proxy.exit}\n${key.endsWith('\n') ? key : `${key}\n`}`;
 
-// Run there as ubuntu, our public key and the end of its time coming first.
+// Run there as ubuntu, the end of its time coming first.
 const SETTLE = `set -eu
-IFS= read -r key; IFS= read -r ends
+IFS= read -r ends
 # ssh answers before the first boot is done; this unit is its last step.
 for i in $(seq 40); do [ -n "$(systemctl show -P ExecMainExitTimestamp worker-grow-disk.service)" ] && break; sleep 1; done
 if sudo -n true 2>/dev/null </dev/null; then echo "ubuntu has root there: that is no sandbox image" >&2; exit 3; fi
 umask 077
-grep -qxF "$key" ~/.ssh/authorized_keys || printf '%s\\n' "$key" >> ~/.ssh/authorized_keys
 mkdir -p ~/.sandbox; printf '%s\\n' "$ends" > ~/.sandbox/ends
 cat /etc/ssh/ssh_host_ed25519_key.pub`;
+// The same, for our public key.
+const LET_IN = `set -eu
+IFS= read -r key
+umask 077
+grep -qxF "$key" ~/.ssh/authorized_keys || printf '%s\\n' "$key" >> ~/.ssh/authorized_keys`;
+
+// Has the sandbox ask for its own deletion at the end, with a key that it makes
+// itself and that is good for nothing else. The gateway gets the hash of it, and
+// the sandbox tries it out before it says yes. Until this is done nobody but the
+// gateway gets in, as the first orders are the only ones that it takes.
+async function armSelfDestruct(remote, host, endsAt, { sleep, resolve }) {
+  // An answer that got lost is asked for again: each step can be repeated.
+  const twice = async (fn) => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e.code !== 255) throw e;
+      await sleep(5000);
+      return fn();
+    }
+  };
+  const order = async (word, stdin = '') => {
+    const r = await twice(() => onVm(remote, host, [remote.selfDestruct, word], { stdin, seconds: 110 }));
+    if (r.exit !== 0) throw problem(`It cannot delete itself: ${`${r.stdout}${r.stderr}`.trim().split('\n').pop() || `${word} ended with ${r.exit}`}`);
+    return r.stdout.trim();
+  };
+  const hash = await order('new');
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw problem('It cannot delete itself: it made no key.');
+  const url = deep(await twice(() => call(remote, ['self-destruct-register', host, '--volume', diskName(host), '--key-sha256', hash])), 'url');
+  if (typeof url !== 'string' || !/^https:\/\/[^\s]+$/.test(url)) throw problem("It cannot delete itself: the gateway's answer has no url.");
+  // It has no names before its tunnel is there, so it gets numbers.
+  const addresses = (await resolve(new URL(url).hostname)).map((a) => a.address).slice(0, 4);
+  const armed = await order('arm', `self-destruct 1\nends ${endsAt}\nurl ${url}\n${addresses.map((a) => `address ${a}\n`).join('')}`);
+  if (armed !== `Armed for ${endsAt}.`) throw problem(`It cannot delete itself: it said ${JSON.stringify(armed.slice(0, 80))}`);
+}
 
 // Unpacks the repositories in its home. Straight from here to there: they may
 // be large, and the gateway takes only so much.
@@ -249,7 +283,7 @@ function sendRepos(remote, host, address, dir, names) {
 
 // --- The kind ---------------------------------------------------------------
 
-export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 'known_hosts'), pause = sleep, run = runOnMachine, send = sendRepos }) {
+export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 'known_hosts'), pause = sleep, run = runOnMachine, send = sendRepos, resolve = (h) => dns.lookup(h, { all: true }) }) {
   // A new VM can be listed with the address "unknown" for minutes, when asking
   // for that one alone gives it.
   const vmOf = async (remote, host) => {
@@ -322,10 +356,16 @@ export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 
         step('Starting it…');
         await once(remote, ['vm-create', host, '--plan', choice.plan, '--boot-volume', diskName(host), '--key', remote.gatewayKey], () => vmOf(remote, host));
         await poll('Starting', 300, () => onVm(remote, host, ['true'], { seconds: 20 }).then((r) => r.exit === 0, () => false));
-        step('Letting this computer in…');
-        const settled = await onVm(remote, host, ['bash', '-c', SETTLE], { stdin: `${publicKey}\n${endsAt}\n` });
+        step('Setting it up…');
+        const settled = await onVm(remote, host, ['bash', '-c', SETTLE], { stdin: `${endsAt}\n` });
         const hostKey = /^(ssh-ed25519 [A-Za-z0-9+/=]+)/m.exec(settled.stdout)?.[1];
         if (settled.exit !== 0 || !hostKey) throw problem(`It could not be set up: ${settled.stderr.trim() || 'no host key'}`);
+        if (remote.selfDestruct) {
+          step('Having it delete itself at the end…');
+          await armSelfDestruct(remote, host, endsAt, { sleep: pause, resolve });
+        }
+        const isIn = await onVm(remote, host, ['bash', '-c', LET_IN], { stdin: `${publicKey}\n` });
+        if (isIn.exit !== 0) throw problem(`This computer was not let in: ${isIn.stderr.trim()}`);
         step(`Opening the SSH tunnel to ${choice.proxy.host}…`);
         let said = '';
         let isOut = false;
