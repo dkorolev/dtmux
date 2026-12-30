@@ -33,6 +33,7 @@ import os from 'node:os';
 import { shellQuote } from './agent-resume.js';
 import { makeSandboxKind } from './sandbox.js';
 import { STATE_DIR, LOG_FILE } from './paths.js';
+import { dropMachine } from './machine-ledger.js';
 
 // ssh master connections. A short, fixed directory: a unix socket path has a
 // ~104-byte limit, which a path under the state directory can exceed.
@@ -276,6 +277,12 @@ export async function deleteMachine(remote, host, why) {
     throw e;
   }
   record(`deleted ${what}`);
+}
+
+// After a deletion: off the record too. Not one with an end, which may still
+// turn up when its create got no answer: the sweep drops it some time after that.
+export function forgetMachine(remote, host) {
+  if (!kindOf(remote).endOf?.(host)) dropMachine(remote.name, host);
 }
 
 // A line in dtmux.log from any process (the daemon, a tab's helper).

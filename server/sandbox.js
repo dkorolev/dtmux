@@ -228,9 +228,9 @@ cat /etc/ssh/ssh_host_ed25519_key.pub`;
 
 // Unpacks the repositories in its home. Straight from here to there: they may
 // be large, and the gateway takes only so much.
-function sendRepos(remote, host, address, dir) {
+function sendRepos(remote, host, address, dir, names) {
   return new Promise((resolve) => {
-    const pack = spawn('tar', ['-C', dir, '-czf', '-', '.'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
+    const pack = spawn('tar', ['-C', dir, '-czf', '-', '--', ...names], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
     const ssh = spawn('ssh', ['-o', 'BatchMode=yes', ...sshArgs(remote, host, address), 'tar -xzf - --no-same-owner --warning=no-unknown-keyword -C ~'], { stdio: ['pipe', 'ignore', 'pipe'] });
     let err = '';
     let packed = null;
@@ -361,7 +361,7 @@ export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 
         }
         if (repos.length) {
           step(`Copying ${repos.map((r) => r.name).join(', ')} there…`);
-          await again('The repositories could not be copied', () => send(remote, host, address, choice.folder.dir));
+          await again('The repositories could not be copied', () => send(remote, host, address, choice.folder.dir, repos.map((r) => r.name)));
         }
         const has = [
           ...(signins ? [`Signed in\t${choice.names.map((n) => SIGNINS[n].label).join(', ')}`] : []),

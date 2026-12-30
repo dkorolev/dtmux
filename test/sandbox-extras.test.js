@@ -263,3 +263,21 @@ test('a folder from anybody runs nothing here, and writes nowhere else', async (
   repos.drop();
   fs.rmSync(root, { recursive: true });
 });
+
+test('of one that could not be added, nothing stays to be sent', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmux-half-'));
+  for (const n of ['good', 'bad']) {
+    fs.mkdirSync(path.join(root, n));
+    git(path.join(root, n), 'init', '-q');
+    git(path.join(root, n), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x');
+  }
+  fs.writeFileSync(path.join(root, 'bad/new'), 'x', { mode: 0 }); // cannot be read, so its copy fails
+  const repos = repoFolder();
+  await repos.add(path.join(root, 'good'), { ask: never });
+  await assert.rejects(repos.add(path.join(root, 'bad'), { ask: async () => 'y' }));
+  assert.deepEqual(fs.readdirSync(repos.dir), ['good']);
+  await assert.rejects(repos.add(path.join(root, 'bad'), { ask: async () => Promise.reject(new Error('stopped')) }));
+  assert.deepEqual(fs.readdirSync(repos.dir), ['good']);
+  repos.drop();
+  fs.rmSync(root, { recursive: true });
+});

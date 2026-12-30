@@ -27,7 +27,7 @@ export function sshArgs(remote, host, address) {
   return [
     // Whoever is there gets nothing of this computer, whatever ~/.ssh/config says.
     ...(kind.knownHostKey
-      ? ['-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes']
+      ? ['-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes']
       : ['-o', 'StrictHostKeyChecking=accept-new']),
     '-o', `UserKnownHostsFile=${KNOWN_HOSTS}`,
     '-o', 'ServerAliveInterval=5',

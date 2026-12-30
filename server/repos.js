@@ -201,10 +201,7 @@ export function repoFolder() {
     let note = '';
     if (changes.length) {
       const key = await ask(`${dirtyText(name, changes)} y: take it as it is, with these · c: only what is committed · n: leave it out`, ['y', 'c', 'n']);
-      if (key !== 'y' && key !== 'c') {
-        fs.rmSync(to, { recursive: true, force: true });
-        return null;
-      }
+      if (key !== 'y' && key !== 'c') return null;
       note = key === 'y' ? `, with ${changes.length} not committed` : ', only what is committed';
       if (key === 'c') changes.length = 0;
     }
@@ -217,6 +214,7 @@ export function repoFolder() {
     // Not the path on this computer: where it came from, or nothing.
     if (/^(https?|ssh|git):|^[^/]+@[^/]+:/i.test(origin)) await git(['-C', to, 'remote', 'set-url', 'origin', origin]);
     else await git(['-C', to, 'remote', 'remove', 'origin']);
+    const root = fs.realpathSync(top);
     for (const { path: file } of changes) {
       if (file.endsWith('/')) continue; // another repository inside of this one
       const [a, b] = [path.join(top, file), path.join(to, file)];
@@ -225,6 +223,7 @@ export function repoFolder() {
       ownFolder(to, path.dirname(file));
       fs.rmSync(b, { recursive: true, force: true });
       if (!there) continue;
+      if (fs.realpathSync(path.dirname(a)) !== path.join(root, path.dirname(file))) throw problem(`${name} changed while it was being copied. Try again.`);
       if (there.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(a), b);
       else fs.copyFileSync(a, b); // its mode too
     }
@@ -254,13 +253,20 @@ export function repoFolder() {
       drop();
     },
     async add(text, how) {
+      try {
+        return await this.take(text, how);
+      } finally {
+        // Whatever became of it: only what is in the list stays.
+        for (const name of fs.readdirSync(dir)) if (!items.some((i) => i.name === name)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      }
+    },
+    async take(text, how) {
       const source = parseSource(text);
       const item = source.url ? await remote(source.url, how) : await local(source.dir, how);
       if (!item) return null;
       const to = path.join(dir, item.name);
       item.mb = sizeOf(to);
       if (item.mb + items.reduce((n, i) => n + i.mb, 0) > MOST_MB) {
-        fs.rmSync(to, { recursive: true, force: true });
         throw problem(`${item.name} is too large: ${Math.round(item.mb)} MB. A sandbox takes ${MOST_MB} MB of repositories.`);
       }
       item.label = `${item.name} (${item.mb < 1 ? `${Math.ceil(item.mb * 1000)} KB` : `${item.mb < 10 ? item.mb.toFixed(1) : Math.round(item.mb)} MB`}${item.note})`;

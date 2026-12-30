@@ -7,10 +7,12 @@ import path from 'node:path';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmux-sweep-'));
 process.env.DTMUX_STATE_DIR = dir;
 process.env.DTMUX_CONFIG = path.join(dir, 'config.yaml');
+process.env.DTMUX_SWEEP_MS = '1';
 process.env.DTMUX_TMUX_SOCKET = `dtmux-test-sweep-${process.pid}`;
 const { sweepMachines } = await import('../server/machine-sweep.js');
 const { recordMachine, listMachines } = await import('../server/machine-ledger.js');
 const { sandboxName } = await import('../server/sandbox.js');
+const { deleteMachine, forgetMachine } = await import('../server/remote-kinds.js');
 const { sshArgs } = await import('../server/remote-ssh.js');
 const { loadGoodRemotes } = await import('../server/config.js');
 test.after(() => fs.rmSync(dir, { recursive: true }));
@@ -50,9 +52,24 @@ test('one whose time is up goes, also when it turns up late, and with another en
   assert.equal(said.filter((t) => /settings are wrong: remotes\.old/.test(t)).length, 1); // said once
 });
 
+test('one that you deleted is deleted again, should it turn up late', async () => {
+  const { sandbox } = loadGoodRemotes().remotes;
+  const host = sandboxName('agent-sandbox', Math.floor(Date.now() / 1000) + 3000);
+  recordMachine('sandbox', host);
+  there('not-ours');
+  await deleteMachine(sandbox, host, 'test');
+  forgetMachine(sandbox, host);
+  assert.ok(listMachines().some((m) => m.host === host));
+  await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 3; i++) await sweepMachines(() => {});
+  there(host, 'not-ours');
+  for (let i = 0; i < 3; i++) await sweepMachines(() => {});
+  assert.deepEqual(left(), ['not-ours']);
+});
+
 test('ssh to a sandbox takes only the host key it was given, and forwards nothing', () => {
   const { sandbox } = loadGoodRemotes().remotes;
   const args = sshArgs(sandbox, 'h', '192.0.2.7').join(' ');
-  for (const o of ['StrictHostKeyChecking=yes', 'ForwardAgent=no', 'ForwardX11=no', 'ClearAllForwardings=yes']) assert.ok(args.includes(`-o ${o}`), o);
+  for (const o of ['StrictHostKeyChecking=yes', 'GlobalKnownHostsFile=/dev/null', 'ForwardAgent=no', 'ForwardX11=no', 'ClearAllForwardings=yes']) assert.ok(args.includes(`-o ${o}`), o);
   assert.ok(!args.includes('accept-new'));
 });

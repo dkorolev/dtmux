@@ -21,8 +21,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { loadConfig } from '../server/config.js';
 import { STATE_DIR } from '../server/paths.js';
-import { kindOf, MUX_DIR, transient, deleteMachine } from '../server/remote-kinds.js';
-import { recordMachine, dropMachine } from '../server/machine-ledger.js';
+import { kindOf, MUX_DIR, transient, deleteMachine, forgetMachine } from '../server/remote-kinds.js';
+import { recordMachine } from '../server/machine-ledger.js';
 import { TMUX_BIN } from '../server/tmux-control.js';
 import { sshArgs, KNOWN_HOSTS, reconnectDelay } from '../server/remote-ssh.js';
 import { ENDED_MARKER, DEFAULT_ATTACH } from '../server/remote-config.js';
@@ -409,7 +409,7 @@ async function removeMachine(why) {
     return false;
   }
   try {
-    dropMachine(name, host);
+    forgetMachine(remote, host);
   } catch {} // the daemon's sweep drops it once it sees the machine gone
   say(`Deleted ${remote.label} ${kind.noun} ${host}.`);
   await sleep(1500);
