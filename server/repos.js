@@ -122,6 +122,42 @@ const sizeOf = (dir) => {
   return sum / 1e6;
 };
 
+// What is not committed in the folder `top`, as seen from its clone `to`. The
+// settings of a repository can name programs that `git status` runs, so git
+// looks at the files with the clone's settings, and never with those of a
+// folder that may have come from anybody. Three of them are only copied.
+async function changesIn(top, to, signal) {
+  const get = (...args) => git(['-C', top, ...args]).then((s) => s.trimEnd(), () => '');
+  for (const key of ['core.autocrlf', 'core.eol', 'core.filemode']) {
+    const value = await get('config', '--local', '--get', key);
+    if (/^(true|false|input|lf|crlf|native)$/i.test(value)) await git(['-C', to, 'config', key, value]);
+  }
+  const exclude = path.join(to, '.git/info/exclude');
+  const theirs = path.resolve(top, await get('rev-parse', '--git-path', 'info/exclude'));
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  if (fs.statSync(theirs, { throwIfNoEntry: false })?.isFile()) fs.copyFileSync(theirs, exclude);
+  try {
+    // Not into submodules: git would use the settings of each.
+    const args = ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=dirty'];
+    return parseStatus(await git([`--git-dir=${path.join(to, '.git')}`, `--work-tree=${top}`, ...args], { signal, minutes: 5 }));
+  } finally {
+    fs.rmSync(exclude, { force: true });
+  }
+}
+
+// Makes `rel` a real folder in `root`: a link on the way, which a repository
+// can have, would lead what is copied to somewhere else on this computer.
+function ownFolder(root, rel) {
+  let at = root;
+  for (const part of rel.split('/').filter((p) => p && p !== '.')) {
+    at = path.join(at, part);
+    const there = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (there?.isDirectory()) continue;
+    if (there) fs.rmSync(at, { force: true });
+    fs.mkdirSync(at);
+  }
+}
+
 // A temporary folder with the repositories of one form. `add(text, { ask,
 // signal })` takes one: ask(text, keys) puts a question to whoever is there.
 export function repoFolder() {
@@ -158,7 +194,10 @@ export function repoFolder() {
     await git(['-C', top, 'rev-parse', '--verify', '-q', 'HEAD'], { signal }).catch(() => {
       throw problem(`${name} has no commits yet.`);
     });
-    const changes = parseStatus(await git(['-C', top, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { signal }));
+    const to = path.join(dir, name);
+    // --no-local: only what the branches reach, not everything in its .git.
+    await git(['clone', '-q', '--no-local', '--template=', '--', top, to], { signal, minutes: 10 });
+    const changes = await changesIn(top, to, signal);
     let note = '';
     if (changes.length) {
       const key = await ask(`${dirtyText(name, changes)} y: take it as it is, with these · c: only what is committed · n: leave it out`, ['y', 'c', 'n']);
@@ -166,9 +205,6 @@ export function repoFolder() {
       note = key === 'y' ? `, with ${changes.length} not committed` : ', only what is committed';
       if (key === 'c') changes.length = 0;
     }
-    const to = path.join(dir, name);
-    // --no-local: only what the branches reach, not everything in its .git.
-    await git(['clone', '-q', '--no-local', '--template=', '--', top, to], { signal, minutes: 10 });
     const here = (await git(['-C', to, 'branch', '--format=%(refname:short)'])).trim();
     for (const ref of (await git(['-C', to, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin'])).split('\n')) {
       const branch = ref.replace('refs/remotes/origin/', '');
@@ -178,14 +214,16 @@ export function repoFolder() {
     // Not the path on this computer: where it came from, or nothing.
     if (/^(https?|ssh|git):|^[^/]+@[^/]+:/i.test(origin)) await git(['-C', to, 'remote', 'set-url', 'origin', origin]);
     else await git(['-C', to, 'remote', 'remove', 'origin']);
+    const root = fs.realpathSync(top);
     for (const { path: file } of changes) {
       if (file.endsWith('/')) continue; // another repository inside of this one
       const [a, b] = [path.join(top, file), path.join(to, file)];
       const there = fs.lstatSync(a, { throwIfNoEntry: false });
       if (there?.isDirectory()) continue; // a submodule
+      ownFolder(to, path.dirname(file));
       fs.rmSync(b, { recursive: true, force: true });
       if (!there) continue;
-      fs.mkdirSync(path.dirname(b), { recursive: true });
+      if (fs.realpathSync(path.dirname(a)) !== path.join(root, path.dirname(file))) throw problem(`${name} changed while it was being copied. Try again.`);
       if (there.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(a), b);
       else fs.copyFileSync(a, b); // its mode too
     }
@@ -215,13 +253,20 @@ export function repoFolder() {
       drop();
     },
     async add(text, how) {
+      try {
+        return await this.take(text, how);
+      } finally {
+        // Whatever became of it: only what is in the list stays.
+        for (const name of fs.readdirSync(dir)) if (!items.some((i) => i.name === name)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      }
+    },
+    async take(text, how) {
       const source = parseSource(text);
       const item = source.url ? await remote(source.url, how) : await local(source.dir, how);
       if (!item) return null;
       const to = path.join(dir, item.name);
       item.mb = sizeOf(to);
       if (item.mb + items.reduce((n, i) => n + i.mb, 0) > MOST_MB) {
-        fs.rmSync(to, { recursive: true, force: true });
         throw problem(`${item.name} is too large: ${Math.round(item.mb)} MB. A sandbox takes ${MOST_MB} MB of repositories.`);
       }
       item.label = `${item.name} (${item.mb < 1 ? `${Math.ceil(item.mb * 1000)} KB` : `${item.mb < 10 ? item.mb.toFixed(1) : Math.round(item.mb)} MB`}${item.note})`;

@@ -135,9 +135,12 @@ remotes:
   location, with the IP address; `sandbox` says it
   again. The end of its time is in its name (`agent-sandbox-<8 hex>-<unix
   time>`): 10 and 2 minutes before, its screen says so, and then the daemon
-  deletes the VM and its disk, with a tab open or not. **That takes a running
+  deletes the VM and its disk, with a tab open or not, and looks again for 15
+  minutes, should either turn up late. An entry of the config that is wrong stops
+  this only for its own machines. **That takes a running
   dtmux**: while this computer sleeps, an overdue one stays and keeps costing. After a
-  reboot of the VM the key is gone, and with it the network: make a new one
+  reboot of the VM the key is gone, and with it the network: make a new one.
+  ssh to it takes only the host key that came with it, and forwards nothing
   (`server/sandbox.js`, the form in `server/dialog.js`).
 - **What a sandbox starts with** is chosen in the same form. *Repositories*:
   type or paste a folder on this computer, or an address (`https://`,
@@ -147,7 +150,8 @@ remotes:
   shell starts. The sandbox gets no key or login for them. Of a folder,
   only what its branches reach is taken, and if it is not clean the form
   asks: take it as it is, only what is committed, or not at all. Files that
-  git ignores never go. *Claude, Codex, Grok Build auth*: each signs that
+  git ignores never go. The settings of that folder's own `.git` are not used,
+  as they can name programs to run. *Claude, Codex, Grok Build auth*: each signs that
   agent in as you, and whoever works in the sandbox can read it. Claude uses
   `claudeToken`; of the other two the login of this computer is copied
   without the part that renews it, so that no sandbox can sign this computer
@@ -159,7 +163,7 @@ remotes:
 - **Panes are the machine's.** In a remote tab, splitting (with any key or
   command bound to `split-window`) splits the machine's own tmux, side by
   side or one above the other as asked, in the directory you are in there;
-  no shell starts on this Mac. Prefix keys bound to moving between panes
+  no shell starts on this computer. Prefix keys bound to moving between panes
   (`select-pane -L/-R/-U/-D`, `select-pane -t :.+`, `last-pane`), zooming
   (`resize-pane -Z`) and closing one (`kill-pane`, after the page asks) act
   there too, whatever keys they are on. The last pane is kept: deleting the
@@ -174,9 +178,9 @@ remotes:
   and the machine's tmux is set to pass such keys on (`extended-keys
   always`, with the `extkeys` terminal feature set before attaching).
 - **gh on the machine.** Right-click a remote tab › **gh…** opens a small
-  panel drawn in text: who `gh` is logged in as on this Mac, whether that
+  panel drawn in text: who `gh` is logged in as on this computer, whether that
   token passes a check in a clean container, and who `gh` is on the
-  machine. **Instrument gh** logs the machine's `gh` in with this Mac's
+  machine. **Instrument gh** logs the machine's `gh` in with this computer's
   token (and makes git use it for github.com); **Un-instrument gh** logs it
   out again and takes it out of git. The token goes over ssh's stdin, never
   in a command line; on the machine `gh` keeps it in

@@ -1,5 +1,5 @@
 // A clean place to try a GitHub token: a tiny container with only `gh` in
-// it, so what the check sees is the token alone, not this Mac's gh config,
+// it, so what the check sees is the token alone, not this computer's gh config,
 // keyring or git settings. Before dtmux hands your token to a remote machine
 // (gh-remote.js), it asks this container who the token is and what it may do.
 //

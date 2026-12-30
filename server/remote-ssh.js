@@ -22,9 +22,13 @@ export function reconnectDelay(fails, rand = Math.random()) {
 
 // ssh's arguments up to and including user@address; a command may follow.
 export function sshArgs(remote, host, address) {
-  const user = kindOf(remote).user(remote, host);
+  const kind = kindOf(remote);
+  const user = kind.user(remote, host);
   return [
-    '-o', 'StrictHostKeyChecking=accept-new',
+    // Whoever is there gets nothing of this computer, whatever ~/.ssh/config says.
+    ...(kind.knownHostKey
+      ? ['-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes']
+      : ['-o', 'StrictHostKeyChecking=accept-new']),
     '-o', `UserKnownHostsFile=${KNOWN_HOSTS}`,
     '-o', 'ServerAliveInterval=5',
     '-o', 'ServerAliveCountMax=3',

@@ -75,3 +75,27 @@ export function loadConfig(file = CONFIG_PATH) {
   }
   return parseConfig(text, file);
 }
+
+// The remotes whose own settings are right, for what must not stop because
+// another entry is wrong -> { remotes, problems }. Throws when the file cannot
+// be read at all.
+export function loadGoodRemotes(file = CONFIG_PATH) {
+  let doc;
+  try {
+    doc = parseDocument(fs.readFileSync(file, 'utf8'), { uniqueKeys: true });
+  } catch (err) {
+    if (err.code === 'ENOENT') return { remotes: {}, problems: [] };
+    throw new ConfigError(file, [err.message]);
+  }
+  if (doc.errors.length) throw new ConfigError(file, doc.errors.map((e) => e.message.split('\n')[0]));
+  const all = doc.toJS()?.remotes ?? {};
+  if (typeof all !== 'object' || Array.isArray(all)) throw new ConfigError(file, ['remotes: must be a mapping']);
+  const good = {};
+  const problems = [];
+  for (const [name, r] of Object.entries(all)) {
+    const err = checkRemotes({ [name]: r });
+    if (err) problems.push(...[err].flat().map((e) => `remotes.${e}`));
+    else good[name] = r;
+  }
+  return { remotes: normalizeRemotes(good), problems };
+}

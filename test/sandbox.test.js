@@ -128,7 +128,7 @@ function setup() {
   const extra = [];
   const dir = files();
   fs.writeFileSync(path.join(dir, 'gateway.cjs'), GATEWAY);
-  const kind = makeSandboxKind({ expandHome: (p) => p, knownHosts: path.join(dir, 'known'), pause: async () => {}, run: async (...a) => (extra.push(['run', a[3], a[4].stdin]), { code: extra.length < 2 ? 255 : 0, err: 'lost' }), send: async (...a) => (extra.push(['send', a[3]]), null) });
+  const kind = makeSandboxKind({ expandHome: (p) => p, knownHosts: path.join(dir, 'known'), pause: async () => {}, run: async (...a) => (extra.push(['run', a[3], a[4].stdin]), { code: extra.length < 2 ? 255 : 0, err: 'lost' }), send: async (...a) => (extra.push(['send', a[3], a[4]]), null) });
   const remote = { controller: [process.execPath, path.join(dir, 'gateway.cjs'), dir], image: 'img', loadKey: 'load-tunnel-key', diskGb: 10, gatewayKey: 'gw', hostPrefix: 'agent-sandbox', identity: path.join(dir, 'id') };
   const choice = { minutes: 50, plan: 'small', key: 'KEY', proxy: { user: 'me', host: 'p', port: 22, addresses: ['192.0.2.1'], hostKey, exit: 'any' } };
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json')));
@@ -182,6 +182,7 @@ test('logins and repositories are there before anybody is let in; a lost connect
   assert.deepEqual(extra.map((e) => e[0]), ['run', 'run', 'send', 'run']);
   assert.ok(extra[0][2].includes('LOGIN') && !extra[0][1].includes('LOGIN') && !said.join().includes('LOGIN'));
   assert.equal(extra[2][1], '/tmp/x');
+  assert.deepEqual(extra[2][2], ['one']);
   assert.equal(extra[3][2], 'Signed in\tClaude\nRepositories\t~/one\n');
   assert.ok(dropped);
   assert.match(said.at(-1), /Ready/);
@@ -209,4 +210,11 @@ test('what is particular to one setup comes from its config, or is asked', async
   const specs = fieldSpecs().sandbox;
   assert.equal(specs.find((s) => s.field === 'signIns').type, 'words');
   assert.ok(!specs.some((s) => s.field === 'sizes'));
+});
+
+test('an answer without a list does not say that a machine is gone', async () => {
+  const { dir, kind } = setup();
+  fs.writeFileSync(path.join(dir, 'odd.cjs'), 'console.log(JSON.stringify({ Something: { else: 1 } }))');
+  await assert.rejects(kind.remove({ controller: [process.execPath, path.join(dir, 'odd.cjs')] }, sandboxName('agent-sandbox', 1700000000)), /no such list/);
+  fs.rmSync(dir, { recursive: true });
 });

@@ -80,9 +80,8 @@ import { listPanes, agentsByPane, panesOf, windowAgent } from './window-panes.js
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
 import { hostStatus, cleanCheck, machineStatus, instrument, uninstrument } from './gh-remote.js';
 import { readConnectors, saveConnectors } from './settings.js';
-import { kindOf, deleteMachine } from './remote-kinds.js';
+import { kindOf, deleteMachine, forgetMachine } from './remote-kinds.js';
 import { savePastedImage, uploadPaste, pasteDir } from './paste-image.js';
-import { dropMachine } from './machine-ledger.js';
 import { AlertScanner } from './pane-alerts.js';
 import { journal, errorInfo } from './debug-journal.js';
 
@@ -205,7 +204,7 @@ async function deleteTabMachine(where, why, send) {
     return false;
   }
   try {
-    dropMachine(where.name, where.host);
+    forgetMachine(remote, where.host);
   } catch {} // the sweep drops it once it sees the machine gone
   journal('remote.delete.done', { remote: where.name, host: where.host, why, elapsedMs: Date.now() - started });
   send({ t: 'notice', text: `Deleted ${remote.label} ${kind.noun} ${where.host}.` });
@@ -1459,7 +1458,7 @@ function bridge(ws, opts) {
     });
   }
 
-  // A screenshot from the page: keep it on this Mac, and on the machine too
+  // A screenshot from the page: keep it on this computer, and on the machine too
   // when the pane's shell is there, then tell the page the path to type.
   function placePastedImage(msg) {
     const fail = (error) => send({ t: 'paste-path', p: msg.p, error });

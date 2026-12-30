@@ -107,9 +107,14 @@ async function look(remote, args, sleep) {
   }
 }
 
-const listed = (doc, key) => (Array.isArray(deep(doc, key)) ? deep(doc, key) : []);
-const findVm = async (remote, host, sleep) => listed(await look(remote, ['vms'], sleep), 'vms').find((v) => v.name === host) ?? null;
-const findDisk = async (remote, host, sleep) => listed(await look(remote, ['volumes'], sleep), 'volumes').find((v) => v.name === diskName(host)) ?? null;
+// The list in such an answer. One without it does not say that nothing is there.
+async function list(remote, what, sleep) {
+  const found = deep(await look(remote, [what], sleep), what);
+  if (!Array.isArray(found)) throw problem(`${what}: the gateway's answer has no such list`, 255);
+  return found;
+}
+const findVm = async (remote, host, sleep) => (await list(remote, 'vms', sleep)).find((v) => v.name === host) ?? null;
+const findDisk = async (remote, host, sleep) => (await list(remote, 'volumes', sleep)).find((v) => v.name === diskName(host)) ?? null;
 const diskName = (host) => `${host}-disk`;
 
 // Make something under a name of its own. When the answer got lost, it is
@@ -223,9 +228,9 @@ cat /etc/ssh/ssh_host_ed25519_key.pub`;
 
 // Unpacks the repositories in its home. Straight from here to there: they may
 // be large, and the gateway takes only so much.
-function sendRepos(remote, host, address, dir) {
+function sendRepos(remote, host, address, dir, names) {
   return new Promise((resolve) => {
-    const pack = spawn('tar', ['-C', dir, '-czf', '-', '.'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
+    const pack = spawn('tar', ['-C', dir, '-czf', '-', '--', ...names], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
     const ssh = spawn('ssh', ['-o', 'BatchMode=yes', ...sshArgs(remote, host, address), 'tar -xzf - --no-same-owner --warning=no-unknown-keyword -C ~'], { stdio: ['pipe', 'ignore', 'pipe'] });
     let err = '';
     let packed = null;
@@ -265,6 +270,7 @@ export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 
     user: () => 'ubuntu',
     namedByCreate: true,
     keepAlive: false,
+    knownHostKey: true,
     endOf,
 
     // Asks for what a new one is to be like; null: not wanted after all.
@@ -355,7 +361,7 @@ export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 
         }
         if (repos.length) {
           step(`Copying ${repos.map((r) => r.name).join(', ')} there…`);
-          await again('The repositories could not be copied', () => send(remote, host, address, choice.folder.dir));
+          await again('The repositories could not be copied', () => send(remote, host, address, choice.folder.dir, repos.map((r) => r.name)));
         }
         const has = [
           ...(signins ? [`Signed in\t${choice.names.map((n) => SIGNINS[n].label).join(', ')}`] : []),

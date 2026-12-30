@@ -1282,7 +1282,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     }];
     if (t.w.deleting) return showMenu([copyId], x, y);
     const ghItem = t.w.remote
-      ? [['gh…', `GitHub CLI on ${t.w.remote.host}: who it is logged in as; log it in with this Mac's token, or out`, () => panels.showGh({ ...t, remoteInfo: remoteOf(t.w) })]]
+      ? [['gh…', `GitHub CLI on ${t.w.remote.host}: who it is logged in as; log it in with this computer's token, or out`, () => panels.showGh({ ...t, remoteInfo: remoteOf(t.w) })]]
       : [];
     showMenu(
       t.kind === 'live'
