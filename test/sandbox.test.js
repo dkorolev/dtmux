@@ -210,3 +210,10 @@ test('what is particular to one setup comes from its config, or is asked', async
   assert.equal(specs.find((s) => s.field === 'signIns').type, 'words');
   assert.ok(!specs.some((s) => s.field === 'sizes'));
 });
+
+test('an answer without a list does not say that a machine is gone', async () => {
+  const { dir, kind } = setup();
+  fs.writeFileSync(path.join(dir, 'odd.cjs'), 'console.log(JSON.stringify({ Something: { else: 1 } }))');
+  await assert.rejects(kind.remove({ controller: [process.execPath, path.join(dir, 'odd.cjs')] }, sandboxName('agent-sandbox', 1700000000)), /no such list/);
+  fs.rmSync(dir, { recursive: true });
+});

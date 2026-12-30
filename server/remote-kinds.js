@@ -17,6 +17,8 @@
 //   ask(remote)                what a new one is to be like, asked in the tab; it goes
 //                              to create with named(host), which records its name
 //   title(host)                the name of its tab (else the host)
+//   knownHostKey               create wrote its host key down: ssh takes no other,
+//                              and forwards nothing
 //   endOf(host)                unix ms at which its time is up: the daemon deletes it then
 //   keepAlive                  touch a file now and then while connected
 //                              (machines that are deleted when idle)

@@ -9,11 +9,14 @@
 // in a row, and that was recorded minutes ago, is deleted, unless its kind
 // says not to (devbox accounts: they expire on their own when idle); one
 // that is gone already (expired, deleted elsewhere) just leaves the ledger.
+// Machines with an end (sandboxes) stay in it until well after that: one whose
+// create got no answer may turn up late, and is deleted then.
 import { execFile } from 'node:child_process';
 import { TMUX_BIN, tmuxArgs } from './tmux-control.js';
 import { allSaved } from './saved-windows.js';
 import { readSnapshot } from './live-snapshot.js';
-import { REMOTE_OPTION, parseRemote, currentRemotes } from './remotes.js';
+import { REMOTE_OPTION, parseRemote } from './remotes.js';
+import { loadGoodRemotes } from './config.js';
 import { kindOf, deleteMachine } from './remote-kinds.js';
 import { listMachines, dropMachine } from './machine-ledger.js';
 import { journal, errorInfo } from './debug-journal.js';
@@ -21,6 +24,8 @@ import { journal, errorInfo } from './debug-journal.js';
 // DTMUX_SWEEP_MS: a shorter interval, for trying it out.
 export const SWEEP_MS = Number(process.env.DTMUX_SWEEP_MS) || 2 * 60000;
 const MIN_AGE_MS = 1.5 * SWEEP_MS; // a tab that just made its machine may not name it yet
+
+const SETTLE_MS = 15 * 60000; // how long after its end a machine may still turn up
 
 const key = (remote, host) => `${remote}/${host}`;
 
@@ -46,6 +51,8 @@ async function wanted() {
 }
 
 const unseen = new Set(); // keys no tab named in the last sweep
+const cleared = new Set(); // with an end, and deleted by a sweep already
+let lastProblems = '';
 const leftAlone = new Set(); // tabless machines of kinds the sweep does not delete, already logged
 
 export async function sweepMachines(log) {
@@ -53,7 +60,11 @@ export async function sweepMachines(log) {
   try {
     machines = listMachines();
     if (!machines.length) return unseen.clear();
-    remotes = currentRemotes();
+    const config = loadGoodRemotes();
+    remotes = config.remotes;
+    const problems = config.problems.join('; ');
+    if (problems && problems !== lastProblems) log(`machine sweep: left out, as their settings are wrong: ${problems}`);
+    lastProblems = problems;
   } catch (e) {
     journal('sweep.skipped', { reason: 'config-or-ledger-error', error: errorInfo(e) });
     return log(`machine sweep skipped: ${e.message}`);
@@ -66,9 +77,17 @@ export async function sweepMachines(log) {
     if (!end || Date.now() < end) continue;
     over.add(m);
     try {
-      journal('sweep.time-up', { remote: m.remote, host: m.host });
-      await deleteMachine(remote, m.host, 'its time is up');
+      const k = key(m.remote, m.host);
+      const late = cleared.has(k) && (await kindOf(remote).lookup(remote, m.host));
+      if (late && !late.address && !late.making) await kindOf(remote).remove(remote, m.host); // what else is left of it
+      else {
+        journal('sweep.time-up', { remote: m.remote, host: m.host });
+        await deleteMachine(remote, m.host, 'its time is up');
+        cleared.add(k);
+      }
+      if (Date.now() < end + SETTLE_MS) continue;
       dropMachine(m.remote, m.host);
+      cleared.delete(k);
     } catch (e) {
       journal('sweep.error', { remote: m.remote, host: m.host, error: errorInfo(e) });
       log(`machine sweep: ${key(m.remote, m.host)}: ${e.message}; trying again later`);
@@ -94,7 +113,7 @@ export async function sweepMachines(log) {
     const remote = remotes[m.remote];
     if (!remote) {
       journal('sweep.unconfigured', { remote: m.remote, host: m.host });
-      log(`machine sweep: ${k} has no tab, but "${m.remote}" is not in the config any more; left alone`);
+      log(`machine sweep: ${k} has no tab, but "${m.remote}" is not in the config, or not right there; left alone`);
       continue;
     }
     const kind = kindOf(remote);
@@ -111,9 +130,13 @@ export async function sweepMachines(log) {
         continue;
       }
       // Those with an end have a disk too, which may be left without its VM.
-      if (found.address || (kind.endOf && !found.none)) {
+      if (found.address || (kind.endOf && !found.none && !cleared.has(k))) {
         journal('sweep.delete', { remote: m.remote, host: m.host, address: found.address ?? null });
         await deleteMachine(remote, m.host, 'machine sweep: no tab stands for it, in two sweeps in a row');
+      }
+      if (kind.endOf?.(m.host)) {
+        cleared.add(k);
+        continue;
       }
       dropMachine(m.remote, m.host);
       journal('sweep.drop', { remote: m.remote, host: m.host, hadAddress: Boolean(found.address) });

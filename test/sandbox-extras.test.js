@@ -228,3 +228,38 @@ test('a held Backspace empties the field and stops there; a press of its own tak
   press(form, { key: 'erase' }, (t += 40));
   assert.deepEqual(items, ['one', 'two']);
 });
+
+test('a folder from anybody runs nothing here, and writes nowhere else', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmux-anybody-'));
+  const [dir, away, ran] = ['repo', 'away', 'ran'].map((n) => path.join(root, n));
+  fs.mkdirSync(dir);
+  fs.mkdirSync(away);
+  fs.writeFileSync(path.join(away, 'file'), 'mine');
+  git(dir, 'init', '-q');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt filter=own\n');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
+  fs.symlinkSync(away, path.join(dir, 'link'));
+  git(dir, 'add', '.');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x');
+  // Its own settings name programs; and a link of the commit is a folder now.
+  const program = path.join(root, 'program');
+  fs.writeFileSync(program, `#!/bin/sh\necho ran >> '${ran}'\ncat\n`, { mode: 0o755 });
+  git(dir, 'config', 'core.fsmonitor', program);
+  git(dir, 'config', 'filter.own.clean', program);
+  fs.writeFileSync(path.join(dir, '.git/info/exclude'), 'hidden\n');
+  fs.writeFileSync(path.join(dir, 'hidden'), 'ignored');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  fs.rmSync(path.join(dir, 'link'));
+  fs.mkdirSync(path.join(dir, 'link'));
+  fs.writeFileSync(path.join(dir, 'link/file'), 'theirs');
+  const repos = repoFolder();
+  const item = await repos.add(dir, { ask: async () => 'y' });
+  const to = path.join(repos.dir, item.name);
+  assert.ok(!fs.existsSync(ran), 'a program of the folder ran');
+  assert.equal(fs.readFileSync(path.join(away, 'file'), 'utf8'), 'mine');
+  assert.equal(fs.readFileSync(path.join(to, 'link/file'), 'utf8'), 'theirs');
+  assert.equal(fs.readFileSync(path.join(to, 'a.txt'), 'utf8'), 'two\n');
+  assert.ok(!fs.existsSync(path.join(to, 'hidden')));
+  repos.drop();
+  fs.rmSync(root, { recursive: true });
+});

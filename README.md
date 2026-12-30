@@ -135,9 +135,12 @@ remotes:
   location, with the IP address; `sandbox` says it
   again. The end of its time is in its name (`agent-sandbox-<8 hex>-<unix
   time>`): 10 and 2 minutes before, its screen says so, and then the daemon
-  deletes the VM and its disk, with a tab open or not. **That takes a running
+  deletes the VM and its disk, with a tab open or not, and looks again for 15
+  minutes, should either turn up late. An entry of the config that is wrong stops
+  this only for its own machines. **That takes a running
   dtmux**: while this computer sleeps, an overdue one stays and keeps costing. After a
-  reboot of the VM the key is gone, and with it the network: make a new one
+  reboot of the VM the key is gone, and with it the network: make a new one.
+  ssh to it takes only the host key that came with it, and forwards nothing
   (`server/sandbox.js`, the form in `server/dialog.js`).
 - **What a sandbox starts with** is chosen in the same form. *Repositories*:
   type or paste a folder on this computer, or an address (`https://`,
@@ -147,7 +150,8 @@ remotes:
   shell starts. The sandbox gets no key or login for them. Of a folder,
   only what its branches reach is taken, and if it is not clean the form
   asks: take it as it is, only what is committed, or not at all. Files that
-  git ignores never go. *Claude, Codex, Grok Build auth*: each signs that
+  git ignores never go. The settings of that folder's own `.git` are not used,
+  as they can name programs to run. *Claude, Codex, Grok Build auth*: each signs that
   agent in as you, and whoever works in the sandbox can read it. Claude uses
   `claudeToken`; of the other two the login of this computer is copied
   without the part that renews it, so that no sandbox can sign this computer

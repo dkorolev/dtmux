@@ -107,9 +107,14 @@ async function look(remote, args, sleep) {
   }
 }
 
-const listed = (doc, key) => (Array.isArray(deep(doc, key)) ? deep(doc, key) : []);
-const findVm = async (remote, host, sleep) => listed(await look(remote, ['vms'], sleep), 'vms').find((v) => v.name === host) ?? null;
-const findDisk = async (remote, host, sleep) => listed(await look(remote, ['volumes'], sleep), 'volumes').find((v) => v.name === diskName(host)) ?? null;
+// The list in such an answer. One without it does not say that nothing is there.
+async function list(remote, what, sleep) {
+  const found = deep(await look(remote, [what], sleep), what);
+  if (!Array.isArray(found)) throw problem(`${what}: the gateway's answer has no such list`, 255);
+  return found;
+}
+const findVm = async (remote, host, sleep) => (await list(remote, 'vms', sleep)).find((v) => v.name === host) ?? null;
+const findDisk = async (remote, host, sleep) => (await list(remote, 'volumes', sleep)).find((v) => v.name === diskName(host)) ?? null;
 const diskName = (host) => `${host}-disk`;
 
 // Make something under a name of its own. When the answer got lost, it is
@@ -265,6 +270,7 @@ export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 
     user: () => 'ubuntu',
     namedByCreate: true,
     keepAlive: false,
+    knownHostKey: true,
     endOf,
 
     // Asks for what a new one is to be like; null: not wanted after all.

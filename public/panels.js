@@ -107,7 +107,7 @@ export function makePanels({ send, focus }) {
     if (!gh) return;
     const rows = []; // each: array of strings and { button, run, disabled }
     const text = (s) => rows.push([fit(s, W)]);
-    const field = (name, value) => text(`${name.padEnd(13)}${value}`);
+    const field = (name, value) => text(`${name.padEnd(15)}${value}`);
     const scopes = (x) => (x?.scopes?.length ? `  (${x.scopes.join(', ')})` : '');
     text('');
     const h = gh.host;
