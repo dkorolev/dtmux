@@ -159,7 +159,7 @@ remotes:
 - **Panes are the machine's.** In a remote tab, splitting (with any key or
   command bound to `split-window`) splits the machine's own tmux, side by
   side or one above the other as asked, in the directory you are in there;
-  no shell starts on this Mac. Prefix keys bound to moving between panes
+  no shell starts on this computer. Prefix keys bound to moving between panes
   (`select-pane -L/-R/-U/-D`, `select-pane -t :.+`, `last-pane`), zooming
   (`resize-pane -Z`) and closing one (`kill-pane`, after the page asks) act
   there too, whatever keys they are on. The last pane is kept: deleting the
@@ -174,9 +174,9 @@ remotes:
   and the machine's tmux is set to pass such keys on (`extended-keys
   always`, with the `extkeys` terminal feature set before attaching).
 - **gh on the machine.** Right-click a remote tab › **gh…** opens a small
-  panel drawn in text: who `gh` is logged in as on this Mac, whether that
+  panel drawn in text: who `gh` is logged in as on this computer, whether that
   token passes a check in a clean container, and who `gh` is on the
-  machine. **Instrument gh** logs the machine's `gh` in with this Mac's
+  machine. **Instrument gh** logs the machine's `gh` in with this computer's
   token (and makes git use it for github.com); **Un-instrument gh** logs it
   out again and takes it out of git. The token goes over ssh's stdin, never
   in a command line; on the machine `gh` keeps it in

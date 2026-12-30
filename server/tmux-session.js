@@ -1459,7 +1459,7 @@ function bridge(ws, opts) {
     });
   }
 
-  // A screenshot from the page: keep it on this Mac, and on the machine too
+  // A screenshot from the page: keep it on this computer, and on the machine too
   // when the pane's shell is there, then tell the page the path to type.
   function placePastedImage(msg) {
     const fail = (error) => send({ t: 'paste-path', p: msg.p, error });

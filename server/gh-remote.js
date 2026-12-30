@@ -1,5 +1,5 @@
 // `gh` on a remote tab's machine: see who it is logged in as, log it in with
-// this Mac's GitHub token (instrument), or log it out again (un-instrument).
+// this computer's GitHub token (instrument), or log it out again (un-instrument).
 //
 // Instrumenting copies the token `gh auth token` gives here; it is checked
 // first in a clean container (gh-check.js), and goes to the machine on ssh's
@@ -25,13 +25,13 @@ function gh(args) {
   );
 }
 
-// This Mac: { ok, login, scopes, error }.
+// This computer: { ok, login, scopes, error }.
 export async function hostStatus() {
   const r = await gh(['auth', 'status', '--active', '--hostname', 'github.com']);
-  if (r.code === 127) return { ok: false, error: 'gh is not installed on this Mac' };
+  if (r.code === 127) return { ok: false, error: 'gh is not installed on this computer' };
   const text = r.out + r.err;
   const [login] = accountsIn(text);
-  if (!login) return { ok: false, error: 'gh is not logged in on this Mac (gh auth login)' };
+  if (!login) return { ok: false, error: 'gh is not logged in on this computer (gh auth login)' };
   return { ok: true, login, scopes: scopesIn(text) };
 }
 
@@ -43,7 +43,7 @@ const hostToken = async () => {
 // The token, checked in the clean container: { ok, login, scopes, error }.
 export async function cleanCheck() {
   const token = await hostToken();
-  if (!token) return { ok: false, error: 'no token from gh on this Mac' };
+  if (!token) return { ok: false, error: 'no token from gh on this computer' };
   return checkToken(token);
 }
 
@@ -67,11 +67,11 @@ if ! gh --version >/dev/null 2>&1; then
   hash -r # not the gh bash looked up before
 fi`;
 
-// Log the machine's gh in with this Mac's token, after the clean check.
+// Log the machine's gh in with this computer's token, after the clean check.
 // -> { ok, login, log, error }.
 export async function instrument(remote, host, address) {
   const token = await hostToken();
-  if (!token) return { ok: false, error: 'no token from gh on this Mac' };
+  if (!token) return { ok: false, error: 'no token from gh on this computer' };
   const check = await checkToken(token);
   if (!check.ok) return { ok: false, error: `the token failed the clean check: ${check.error}` };
   const script = `set -e; ${GH_PATH}

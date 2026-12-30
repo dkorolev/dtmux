@@ -1,7 +1,7 @@
 // Two panels over the page:
 //
 // - gh on a remote tab's machine: a small box drawn in text. It shows who
-//   gh is logged in as on this Mac, whether that token passes a check in a
+//   gh is logged in as on this computer, whether that token passes a check in a
 //   clean container (and that container's image being built, when it is),
 //   and who gh is on the machine; Instrument gh logs the machine in with
 //   the token, Un-instrument gh logs it out (server/gh-remote.js).
@@ -111,7 +111,7 @@ export function makePanels({ send, focus }) {
     const scopes = (x) => (x?.scopes?.length ? `  (${x.scopes.join(', ')})` : '');
     text('');
     const h = gh.host;
-    field('this Mac', !h ? `${spin()} gh auth status…` : h.ok ? `✓ ${h.login}${scopes(h)}` : `✗ ${h.error}`);
+    field('this computer', !h ? `${spin()} gh auth status…` : h.ok ? `✓ ${h.login}${scopes(h)}` : `✗ ${h.error}`);
     const c = gh.check;
     if (!c) {
       field('clean check', `${spin()} ${containerLine(container)}`);
@@ -142,7 +142,7 @@ export function makePanels({ send, focus }) {
           : `✗ ${d.error}`,
       );
     } else if (gh.error) text(`✗ ${gh.error}`);
-    else text('Instrument copies this Mac\'s token to the machine.');
+    else text('Instrument copies this computer\'s token to the machine.');
     text('');
     const canIn = !gh.busy && h?.ok && c?.ok && m?.ok;
     const canOut = !gh.busy && m?.ok && m.gh && m.logins.length;
@@ -257,7 +257,7 @@ export function makePanels({ send, focus }) {
     box.replaceChildren();
     const c = container;
     box.append(el('h3', '', 'gh'));
-    box.append(el('p', 'muted', "Before a remote tab's gh is given this Mac's token, the token is checked in a clean container."));
+    box.append(el('p', 'muted', "Before a remote tab's gh is given this computer's token, the token is checked in a clean container."));
     const state = el('p', `state ${c?.state ?? ''}`, `${c?.state === 'building' ? SPIN[Math.floor(Date.now() / 100) % SPIN.length] + ' ' : ''}${containerLine(c)}`);
     box.append(state);
     if (c?.log?.length && (c.state === 'building' || c.state === 'failed' || settings.showLog)) {
