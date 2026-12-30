@@ -14,6 +14,10 @@
 //   remove(remote, host)       delete it for good
 //   namedByCreate              the host's name comes from create (else it is
 //                              chosen first, and recorded before create)
+//   ask(remote)                what a new one is to be like, asked in the tab; it goes
+//                              to create with named(host), which records its name
+//   title(host)                the name of its tab (else the host)
+//   endOf(host)                unix ms at which its time is up: the daemon deletes it then
 //   keepAlive                  touch a file now and then while connected
 //                              (machines that are deleted when idle)
 //
@@ -23,7 +27,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import os from 'node:os';
 import { shellQuote } from './agent-resume.js';
+import { makeSandboxKind } from './sandbox.js';
 import { STATE_DIR, LOG_FILE } from './paths.js';
 
 // ssh master connections. A short, fixed directory: a unix socket path has a
@@ -87,7 +93,7 @@ export function runCtl(remote, args, { json = false, stdin = null, log = null } 
 
 export const transient = (e) => e.code === 255 || e.code === 75 || e.reply?.error?.retryable === true;
 
-// --- LunaNode VMs, made by lunanode-ctl ------------------------------------
+// --- Cloud VMs, made by a vm-ctl controller ------------------------------------
 // A VM's run id is `dtmux-<host>`, which makes creating idempotent: a tab
 // that was closed or restarted while its VM was being made finds that same
 // operation instead of making a second VM.
@@ -123,7 +129,7 @@ async function createOp(remote, host) {
   return (data?.operations ?? []).filter((o) => o.kind === 'create').pop() ?? null;
 }
 
-// LunaNode lists a VM under its provider name, so it is matched by the id
+// The controller lists a VM under its provider name, so it is matched by the id
 // its create gave.
 async function findVm(remote, host, op) {
   const made = op?.result ?? {};
@@ -158,7 +164,7 @@ async function waitOp(remote, host, id, say) {
   }
 }
 
-const lunanode = {
+const vmCtl = {
   noun: 'VM',
   // What lookup asks the controller, for the line shown while it waits.
   lookupWhat: 'whether the VM is there and its address',
@@ -179,11 +185,11 @@ const lunanode = {
     if (op && !DONE.has(op.state)) return { making: () => waitOp(remote, host, op.operation_id, say) };
     if (!op) return { none: true };
     if (op.state !== 'succeeded') return { gone: `Making ${host} ${op.state}: ${op.error?.message ?? 'no details'}` };
-    return { gone: `The VM ${host} is gone (VMs are ${lunanode.lifetime(remote)}).` };
+    return { gone: `The VM ${host} is gone (VMs are ${vmCtl.lifetime(remote)}).` };
   },
 
   async create(remote, host, say) {
-    say?.(`Making ${remote.label} VM ${host} (${remote.plan}, ${remote.image}, ${lunanode.lifetime(remote)}); this takes a few minutes…`);
+    say?.(`Making ${remote.label} VM ${host} (${remote.plan}, ${remote.image}, ${vmCtl.lifetime(remote)}); this takes a few minutes…`);
     const args = ['--ssh-seed-stdin', 'create', host, '--plan', remote.plan, '--image', remote.image];
     if (remote.ipv4) args.push('--ipv4');
     args.push('--run-id', runId(host), '--request-id', 'create', '--ttl-seconds', String(remote.ttlSeconds));
@@ -249,7 +255,9 @@ const devbox = {
   },
 };
 
-export const KINDS = { 'lunanode-ctl': lunanode, 'devbox-ctl': devbox };
+const sandbox = makeSandboxKind({ expandHome: (p) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p) });
+
+export const KINDS = { 'vm-ctl': vmCtl, 'devbox-ctl': devbox, sandbox };
 export const kindOf = (remote) => KINDS[remote.kind];
 
 // Every machine deletion goes through here, wherever it comes from (the page,

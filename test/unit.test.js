@@ -408,23 +408,23 @@ test('restoreBranch switches back only when nothing can be hurt', async () => {
 });
 
 test('remote window values parse, and nothing else does', () => {
-  assert.deepEqual(parseRemote('lunanode/dtmux-1a2b3c4d'), { name: 'lunanode', host: 'dtmux-1a2b3c4d', address: null, upSince: null, ended: false });
-  assert.deepEqual(parseRemote('lunanode/h|2602:ffb6::1|1793695053'), { name: 'lunanode', host: 'h', address: '2602:ffb6::1', upSince: 1793695053, ended: false });
+  assert.deepEqual(parseRemote('cloud/dtmux-1a2b3c4d'), { name: 'cloud', host: 'dtmux-1a2b3c4d', address: null, upSince: null, ended: false });
+  assert.deepEqual(parseRemote('cloud/h|2602:ffb6::1|1793695053'), { name: 'cloud', host: 'h', address: '2602:ffb6::1', upSince: 1793695053, ended: false });
   assert.equal(parseRemote('hetzner/account|ssh.dev-box.example||').address, 'ssh.dev-box.example');
-  assert.deepEqual(parseRemote('lunanode/h||'), { name: 'lunanode', host: 'h', address: null, upSince: null, ended: false });
-  assert.equal(parseRemote('lunanode/h|1.2.3.4;rm|x').address, null);
-  assert.equal(parseRemote('lunanode/h|||ended').ended, true);
+  assert.deepEqual(parseRemote('cloud/h||'), { name: 'cloud', host: 'h', address: null, upSince: null, ended: false });
+  assert.equal(parseRemote('cloud/h|1.2.3.4;rm|x').address, null);
+  assert.equal(parseRemote('cloud/h|||ended').ended, true);
   assert.equal(parseRemote(''), null);
-  assert.equal(parseRemote('lunanode'), null);
+  assert.equal(parseRemote('cloud'), null);
   assert.equal(parseRemote('a/b c'), null);
   assert.equal(parseRemote('a/b;rm'), null);
 });
 
 test('a remote tab runs the helper, creating only when asked', () => {
-  const join = remoteCommand({ name: 'lunanode', host: 'dtmux-1a2b3c4d' });
-  assert.match(join, /DTMUX_CONFIG=\S+ DTMUX_STATE_DIR=\S+ exec \S+ \S+dtmux-remote\.js lunanode dtmux-1a2b3c4d$/);
-  assert.match(remoteCommand({ name: 'lunanode', host: 'h' }, { create: true }), / lunanode h --new$/);
-  assert.match(remoteCommand({ name: 'lunanode', host: 'h', address: '2602:ffb6::1', upSince: 1793695053 }), / lunanode h --addr 2602:ffb6::1 --up 1793695053$/);
+  const join = remoteCommand({ name: 'cloud', host: 'dtmux-1a2b3c4d' });
+  assert.match(join, /DTMUX_CONFIG=\S+ DTMUX_STATE_DIR=\S+ exec \S+ \S+dtmux-remote\.js cloud dtmux-1a2b3c4d$/);
+  assert.match(remoteCommand({ name: 'cloud', host: 'h' }, { create: true }), / cloud h --new$/);
+  assert.match(remoteCommand({ name: 'cloud', host: 'h', address: '2602:ffb6::1', upSince: 1793695053 }), / cloud h --addr 2602:ffb6::1 --up 1793695053$/);
 });
 
 test('remoteAction: pane commands of prefix bindings', () => {

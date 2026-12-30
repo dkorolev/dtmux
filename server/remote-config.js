@@ -4,11 +4,11 @@
 // remote-kinds.js for what each kind does with it).
 //
 //   remotes:
-//     lunanode:                      # the name tabs remember; [a-z0-9-]
-//       kind: lunanode-ctl           # VMs made by a lunanode-ctl controller
-//       controller: [ssh, lunanode, lunanode-ctl]   # how to run the controller
-//       seed: ~/.ssh/lunanode.seed   # caller seed, fed on stdin, never in argv
-//       plan: m.1s                   # optional; lunanode-ctl create --plan
+//     cloud:                         # the name tabs remember; [a-z0-9-]
+//       kind: vm-ctl                 # VMs made by a vm-ctl controller
+//       controller: [ssh, cloud, vm-ctl]            # how to run the controller
+//       seed: ~/.ssh/cloud.seed      # caller seed, fed on stdin, never in argv
+//       plan: small                  # create --plan
 //       image: Ubuntu 24.04          # optional; --image
 //       ipv4: false                  # optional; --ipv4 (a public IPv4 too; IPv6 only otherwise)
 //       ttlSeconds: 86400            # optional; the VM is deleted after this
@@ -18,16 +18,33 @@
 //       kind: devbox-ctl             # accounts on a host, made by devbox-ctl
 //       controller: [ssh, devbox, devbox-ctl]
 //       address: your.hetzner.dns.name        # where to ssh into an account directly
+//     sandbox:
+//       kind: sandbox                # VMs without root, behind an SSH tunnel, for some minutes
+//       controller: [ssh, gateway.example, vms]   # the gateway that makes them
+//       image: sandbox-image         # the snapshot that their disks are copied from
+//       loadKey: load-tunnel-key     # the image's command that takes the tunnel and its key
+//       identity: ~/.ssh/id_ed25519  # required here; its .pub is let in
+//     What the form starts with, all optional; without it, the form asks:
+//       minutes: 50
+//       sizes: { small: "1 GB of memory" }   # the plans to choose from, and what to call them
+//       plan: small                  # the one chosen at first
+//       proxy: user@proxy.example    # an SSH server; everything goes out through it
+//       proxyKey: ~/.ssh/proxy       # the key for it
+//       proxyExit: any               # the address to be seen as
+//       proxyHostKey: ssh-ed25519 …  # else the one in known_hosts
+//       signIns: [codex]             # ticked at first: claude, codex, grok
+//       claudeToken: ~/.env:NAME     # a token of `claude setup-token`, a file or NAME= in one
 //   and for every kind, optional:
-//       label: LunaNode              # shown on the page (default: the name)
+//       label: Cloud                 # shown on the page (default: the name)
 //       color: "#c58af9"             # the tint of its tabs (default per kind)
 //       identity: ~/.ssh/id_ed25519  # ssh -i
-//       jump: lunanode               # ssh through this host (e.g. to reach IPv6)
+//       jump: cloud                  # ssh through this host (e.g. to reach IPv6)
 //       attach: <remote command>     # what ssh runs there (see DEFAULT_ATTACH)
 import os from 'node:os';
 import { kindOf } from './remote-kinds.js';
 import { remoteBindings } from './remote-keys.js';
 import { shellQuote } from './agent-resume.js';
+import { MIN_MINUTES, MAX_MINUTES, parseProxy } from './sandbox.js';
 import path from 'node:path';
 
 // What runs on the VM: its own tmux, so the shells there keep running with
@@ -61,6 +78,7 @@ export const DEFAULT_ATTACH =
   remoteBindings(shellQuote);
 
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
+const isPlan = (v) => typeof v === 'string' && /^\w[\w.-]{0,40}$/.test(v);
 const isStr = (v) => typeof v === 'string' && v.trim() !== '';
 
 export const isRemoteAddress = (v) => typeof v === 'string' && /^[\w.:-]+$/.test(v);
@@ -71,19 +89,19 @@ const color = (v) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? nul
 const COMMON = {
   kind: [(v) => (KIND_FIELDS[v] ? null : `must be one of: ${Object.keys(KIND_FIELDS).join(', ')}`), undefined],
   controller: [
-    (v) => (Array.isArray(v) && v.length && v.every(isStr) ? null : 'must be a non-empty list of words, e.g. [ssh, lunanode, lunanode-ctl]'),
+    (v) => (Array.isArray(v) && v.length && v.every(isStr) ? null : 'must be a non-empty list of words, e.g. [ssh, cloud, vm-ctl]'),
     undefined,
   ],
   label: [(v) => (isStr(v) && v.length <= 40 ? null : 'must be a short name'), null],
   identity: [(v) => (isStr(v) ? null : 'must be the path of an ssh private key'), null],
-  jump: [(v) => (typeof v === 'string' && /^[\w@.:,\[\]-]+$/.test(v) ? null : 'must be an ssh destination, e.g. lunanode'), null],
+  jump: [(v) => (typeof v === 'string' && /^[\w@.:,\[\]-]+$/.test(v) ? null : 'must be an ssh destination, e.g. cloud'), null],
   attach: [(v) => (isStr(v) ? null : 'must be a shell command'), DEFAULT_ATTACH],
 };
 const KIND_FIELDS = {
-  'lunanode-ctl': {
+  'vm-ctl': {
     color: [color, '#c58af9'], // purple
     seed: [(v) => (isStr(v) ? null : 'must be the path of the caller seed file'), undefined],
-    plan: [(v) => (isStr(v) ? null : 'must be a plan name, e.g. m.1s'), 'm.1s'],
+    plan: [(v) => (isStr(v) ? null : 'must be the name of a plan'), undefined],
     image: [(v) => (isStr(v) ? null : 'must be an image name, e.g. Ubuntu 24.04'), 'Ubuntu 24.04'],
     ipv4: [(v) => (typeof v === 'boolean' ? null : 'must be true or false'), false],
     ttlSeconds: [
@@ -97,19 +115,41 @@ const KIND_FIELDS = {
     color: [color, '#ff9f43'], // orange
     address: [(v) => (isRemoteAddress(v) ? null : 'must be a host name or address, e.g. your.hetzner.dns.name'), undefined],
   },
+  sandbox: {
+    color: [color, '#4fd1c5'], // teal
+    identity: [(v) => (isStr(v) ? null : 'must be the path of an ssh private key'), undefined],
+    image: [(v) => (isStr(v) ? null : 'must be the name of a snapshot'), undefined],
+    loadKey: [(v) => (typeof v === 'string' && /^[\w./][\w./-]*$/.test(v) ? null : 'must be the name of a command in the image'), undefined],
+    plan: [(v) => (isPlan(v) ? null : 'must be a plan name'), null],
+    sizes: [(v) => (isMap(v) && Object.keys(v).length && Object.entries(v).every(([k, l]) => isPlan(k) && isStr(l) && l.length <= 45) ? null : 'must be a mapping of plan names to what to call them (at most 45 characters)'), null],
+    signIns: [(v) => (Array.isArray(v) && v.every((n) => ['claude', 'codex', 'grok'].includes(n)) ? null : 'must be a list of claude, codex, grok'), []],
+    diskGb: [(v) => (Number.isInteger(v) && v >= 10 && v <= 100 ? null : 'must be an integer from 10 to 100'), 10],
+    minutes: [
+      (v) => (Number.isInteger(v) && v >= MIN_MINUTES && v <= MAX_MINUTES ? null : `must be an integer from ${MIN_MINUTES} to ${MAX_MINUTES}`),
+      50,
+    ],
+    proxy: [(v) => (parseProxy(v) ? null : 'must be user@host or user@host:port'), null],
+    proxyKey: [(v) => (isStr(v) ? null : 'must be the path of an ssh private key'), null],
+    proxyExit: [(v) => (v === 'any' || (typeof v === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(v)) ? null : 'must be an IPv4 address, or any'), 'any'],
+    proxyHostKey: [(v) => (typeof v === 'string' && v.startsWith('ssh-ed25519 ') ? null : 'must be like ssh-ed25519 AAAA…'), null],
+    claudeToken: [(v) => (isStr(v) ? null : 'must be a file, or file:NAME'), null],
+    gatewayKey: [(v) => (isStr(v) ? null : "must be the label of the gateway's key"), 'agent-gateway'],
+    hostPrefix: [(v) => (typeof v === 'string' && /^[a-z][a-z0-9-]{0,20}$/.test(v) ? null : 'must be lowercase letters, digits and dashes'), 'agent-sandbox'],
+  },
 };
 const fieldsOf = (kind) => ({ ...COMMON, ...(KIND_FIELDS[kind] ?? {}) });
 
 // For the Settings page: per kind, its fields in order with
 // { field, type, required, default }. type: 'kind' | 'color' | 'words' |
-// 'bool' | 'int' | 'text'.
+// 'bool' | 'int' | 'text'. Not `sizes`, a mapping: that is for the file, and the
+// page keeps it as it is.
 export function fieldSpecs() {
   const typeOf = (field, def) =>
-    field === 'kind' ? 'kind' : field === 'color' ? 'color' : field === 'controller' ? 'words' : typeof def === 'boolean' ? 'bool' : Number.isInteger(def) ? 'int' : 'text';
+    field === 'kind' ? 'kind' : field === 'color' ? 'color' : field === 'controller' || Array.isArray(def) ? 'words' : typeof def === 'boolean' ? 'bool' : Number.isInteger(def) ? 'int' : 'text';
   return Object.fromEntries(
     Object.keys(KIND_FIELDS).map((kind) => [
       kind,
-      Object.entries(fieldsOf(kind)).map(([field, [, def]]) => ({
+      Object.entries(fieldsOf(kind)).filter(([field]) => field !== 'sizes').map(([field, [, def]]) => ({
         field,
         type: typeOf(field, def),
         required: def === undefined,
@@ -175,7 +215,8 @@ export const pageRemotes = (remotes) =>
       noun: kind.noun,
       fullNoun: kind.fullNoun ?? kind.noun,
       lifetime: kind.lifetime(r),
-      paid: r.kind === 'lunanode-ctl',
-      plan: r.plan ?? null,
+      paid: r.kind === 'vm-ctl',
+      asks: Boolean(kind.ask),
+      plan: kind.ask ? null : r.plan ?? null,
     };
   });

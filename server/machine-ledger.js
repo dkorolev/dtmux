@@ -1,7 +1,7 @@
 // Every remote machine dtmux made, so none is ever left running unseen.
 //
 // A tab's helper (bin/dtmux-remote.js) records a machine as soon as it is
-// known: a LunaNode VM before it is even asked for (its name is chosen up
+// known: a cloud VM before it is even asked for (its name is chosen up
 // front), a devbox account the moment `create` names it. The daemon's sweep
 // (machine-sweep.js) deletes recorded machines that no tab, live or dotted,
 // stands for any more, and drops entries for machines that are gone.

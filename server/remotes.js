@@ -26,7 +26,7 @@ export const REMOTE_FORMAT = `#{${REMOTE_OPTION}}|#{${REMOTE_ADDR_OPTION}}|#{${R
 // at once when the helper changes them: options change no other notification.
 export const REMOTE_SUBSCRIPTION = `dtmux-remote:@*:#{${REMOTE_ADDR_OPTION}}|#{${REMOTE_UP_OPTION}}|#{${REMOTE_STATE_OPTION}}`;
 
-// "lunanode/dtmux-1a2b3c4d", or REMOTE_FORMAT's "lunanode/dtmux-1a2b3c4d|addr|up|state",
+// "cloud/dtmux-1a2b3c4d", or REMOTE_FORMAT's "cloud/dtmux-1a2b3c4d|addr|up|state",
 // -> { name, host, address, upSince, ended }; anything else -> null.
 export function parseRemote(value) {
   const [where, addr = '', up = '', state = ''] = String(value ?? '').split('|');
@@ -49,6 +49,8 @@ export const currentRemotes = () => loadConfig().remotes ?? {};
 
 // The name a new tab of `remote` starts with (its kind decides).
 export const newHost = (remote) => kindOf(remote).newHost(remote);
+// And what its tab is called.
+export const newTitle = (remote, host) => kindOf(remote).title?.(host) ?? host;
 
 // The shell command a remote tab's pane runs. `create`: make the VM if it
 // does not exist yet (a new tab); otherwise only join it (a reopened tab),

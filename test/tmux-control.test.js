@@ -92,6 +92,16 @@ test('TmuxControl stays synchronized across pipelined if-shell keystrokes and re
     assert.match(pane1, /^%\d+$/);
     assert.match(win1, /^@\d+$/);
 
+    // Ctrl+C ends a shell that is still starting, and its window with it, so
+    // these panes run something that ignores Ctrl+C, and say when they do.
+    for (const pane of [pane0, pane1]) {
+      await tmux.command(`respawn-pane -k -t ${pane} ${quote("trap '' INT; echo ready; exec cat")}`);
+      for (const end = Date.now() + 10000; !(await tmux.command(`capture-pane -p -t ${pane}`)).includes('ready'); ) {
+        assert.ok(Date.now() < end, 'the pane is ready');
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+
     // Mark win1 as a watch window so pane1's if-shell evaluates FALSE (1 block)
     // while pane0's if-shell evaluates TRUE (2 blocks).
     await tmux.command(`set-option -w -t ${win1} @dtmux_watch "host/sess"`);

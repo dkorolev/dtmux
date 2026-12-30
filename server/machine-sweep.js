@@ -58,6 +58,23 @@ export async function sweepMachines(log) {
     journal('sweep.skipped', { reason: 'config-or-ledger-error', error: errorInfo(e) });
     return log(`machine sweep skipped: ${e.message}`);
   }
+  // One whose time is up goes, whether or not a tab stands for it.
+  const over = new Set();
+  for (const m of machines) {
+    const remote = remotes[m.remote];
+    const end = remote ? kindOf(remote).endOf?.(m.host) : null;
+    if (!end || Date.now() < end) continue;
+    over.add(m);
+    try {
+      journal('sweep.time-up', { remote: m.remote, host: m.host });
+      await deleteMachine(remote, m.host, 'its time is up');
+      dropMachine(m.remote, m.host);
+    } catch (e) {
+      journal('sweep.error', { remote: m.remote, host: m.host, error: errorInfo(e) });
+      log(`machine sweep: ${key(m.remote, m.host)}: ${e.message}; trying again later`);
+    }
+  }
+  machines = machines.filter((m) => !over.has(m));
   const keep = await wanted();
   if (!keep) {
     journal('sweep.skipped', { reason: 'tmux-list-failed', ledgerCount: machines.length });
@@ -93,8 +110,9 @@ export async function sweepMachines(log) {
         leftAlone.add(k);
         continue;
       }
-      if (found.address) {
-        journal('sweep.delete', { remote: m.remote, host: m.host, address: found.address });
+      // Those with an end have a disk too, which may be left without its VM.
+      if (found.address || (kind.endOf && !found.none)) {
+        journal('sweep.delete', { remote: m.remote, host: m.host, address: found.address ?? null });
         await deleteMachine(remote, m.host, 'machine sweep: no tab stands for it, in two sweeps in a row');
       }
       dropMachine(m.remote, m.host);

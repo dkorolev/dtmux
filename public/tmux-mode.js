@@ -1627,6 +1627,15 @@ export function startTmuxMode({ container, toolbar, params }) {
         return false;
       }
     }
+    // Cmd+Backspace in the form of a machine still to be made erases a word.
+    // Elsewhere it stays what it was, a Backspace.
+    if (e.type === 'keydown' && e.key === 'Backspace' && e.metaKey && !prefixArmed && activePane) {
+      if (liveWindows.find((w) => w.id === activeWindow)?.remote?.host.startsWith('new-')) {
+        swallow(e);
+        send({ t: 'in', p: activePane, d: '\x17' });
+        return false;
+      }
+    }
     if (e.type !== 'keydown' || !prefix) return true;
     const name = tmuxKeyName(e);
     if (prefixArmed) {
@@ -1755,7 +1764,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         ['New window', 'A new tmux window on this machine', newLocalWindow],
         ['Watch remote tmux…', 'Connect over SSH to an existing tmux session in read-only mode', newWatch, WATCH_COLOR],
         ...(idle ? [] : remotes).map((x) => [
-          `New ${x.label} ${x.noun}${x.paid ? '…' : ''}`,
+          x.asks ? `New ${x.label}…` : `New ${x.label} ${x.noun}${x.paid ? '…' : ''}`,
           `A new tab on a new ${x.label} ${x.noun}${x.plan ? ` (${x.plan})` : ''}, ${x.lifetime}`,
           () => newRemote(x.name),
           x.color,
