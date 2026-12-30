@@ -113,7 +113,8 @@ const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : { vms: [], volumes
 const input = a[0] === 'vm-exec' ? fs.readFileSync(0, 'utf8') : '';
 fs.appendFileSync(dir + '/calls', JSON.stringify({ a, input }) + '\\n');
 const say = (d) => { fs.writeFileSync(f, JSON.stringify(s)); console.log(JSON.stringify(d)); };
-const lost = () => fs.existsSync(dir + '/lose-' + a[0]) && (fs.rmSync(dir + '/lose-' + a[0]), fs.writeFileSync(f, JSON.stringify(s)), process.exit(255));
+const lose = dir + '/lose-' + (a.at(-1) === 'arm' ? 'arm' : a[0]);
+const lost = () => fs.existsSync(lose) && (fs.rmSync(lose), fs.writeFileSync(f, JSON.stringify(s)), process.exit(255));
 if (a[0] === 'volumes' && fs.existsSync(dir + '/flaky')) { fs.rmSync(dir + '/flaky'); console.log(JSON.stringify({ Error: { message: 'invalid volume', exit_code: 4 } })); }
 else if (a[0] === 'vms') { say({ Vms: { vms: s.vms } }); }
 else if (a[0] === 'vm') say({ Vm: { name: a[1], address: 'unknown', ipv4: '192.0.2.7' } });
@@ -125,6 +126,7 @@ else if (a[0] === 'volume-delete') { s.volumes = s.volumes.filter((v) => v.name 
 else if (a[0] === 'self-destruct-register') { lost(); say({ SelfDestructRegistered: { url: 'https://gateway.example/self-destruct/v1' } }); }
 else if (a.includes('self-destruct') && a.includes('new')) say({ VmExec: { exit: 0, stdout: 'ab'.repeat(32) + '\\n' } });
 else if (a.includes('self-destruct') && fs.existsSync(dir + '/no-arm')) say({ VmExec: { exit: 1, stdout: 'The gateway did not confirm it: it answered 401\\n' } });
+else if (a.includes('self-destruct')) { lost(); say({ VmExec: { exit: 0, stdout: fs.existsSync(dir + '/odd-arm') ? '' : 'Armed for ' + /ends (\\d+)/.exec(input)[1] + '.\\n' } }); }
 else if (a.includes('load-tunnel-key')) say({ VmExec: fs.existsSync(dir + '/no-proxy') ? { exit: 1, stdout: 'The tunnel did not open.' } : { exit: 0, stdout: 'Loaded' } });
 else if (a.includes('bash')) say({ VmExec: { exit: 0, stdout: '${hostKey} root@x\\n' } });
 else say({ VmExec: { exit: 0, stdout: '' } });
@@ -168,17 +170,18 @@ test('a sandbox is made, found and deleted with its disk', async () => {
 test('it is set to delete itself before anybody gets in, or it is not made', async () => {
   const { dir, kind, remote, choice, state, calls } = setup();
   remote.selfDestruct = 'self-destruct';
-  fs.writeFileSync(path.join(dir, 'lose-self-destruct-register'), '');
+  for (const what of ['self-destruct-register', 'arm']) fs.writeFileSync(path.join(dir, `lose-${what}`), '');
   const m = await kind.create(remote, 'new-x', () => {}, { choice, named() {} });
   const seen = calls();
   const all = (test) => seen.flatMap((c, i) => (test(c) ? [i] : []));
   const registered = all((c) => c.a[0] === 'self-destruct-register');
   assert.equal(registered.length, 2); // the lost answer was asked for again, with the same words
   for (const i of registered) assert.deepEqual(seen[i].a, ['self-destruct-register', m.host, '--volume', `${m.host}-disk`, '--key-sha256', 'ab'.repeat(32)]);
-  const [arm] = all((c) => c.a.at(-1) === 'arm');
+  const [arm, again] = all((c) => c.a.at(-1) === 'arm');
+  assert.equal(seen[again].input, seen[arm].input);
   assert.equal(seen[arm].input, `self-destruct 1\nends ${endOf(m.host) / 1000}\nurl https://gateway.example/self-destruct/v1\naddress 192.0.2.50\naddress 2001:db8::50\n`);
   // Neither our key nor the tunnel's is there before.
-  assert.ok(registered[1] < arm && arm < Math.min(...all((c) => c.input.includes('AAAAmine') || c.input.includes('KEY'))));
+  assert.ok(registered[1] < arm && again < Math.min(...all((c) => c.input.includes('AAAAmine') || c.input.includes('KEY'))));
   await kind.remove(remote, m.host);
 
   fs.writeFileSync(path.join(dir, 'no-arm'), '');
@@ -187,6 +190,11 @@ test('it is set to delete itself before anybody gets in, or it is not made', asy
   await assert.rejects(kind.create(remote, 'new-x', (t) => said.push(t), { choice, named() {} }), /No sandbox was made/);
   assert.ok(said.some((t) => /cannot delete itself: .*answered 401/.test(t)), said.join('|'));
   assert.ok(!calls().some((c) => c.input.includes('AAAAmine') || c.input.includes('KEY')));
+  assert.deepEqual(state(), { vms: [], volumes: [] });
+  // Nor is it believed without its word for this very end.
+  fs.rmSync(path.join(dir, 'no-arm'));
+  fs.writeFileSync(path.join(dir, 'odd-arm'), '');
+  await assert.rejects(kind.create(remote, 'new-x', () => {}, { choice, named() {} }), /No sandbox was made/);
   assert.deepEqual(state(), { vms: [], volumes: [] });
   fs.rmSync(dir, { recursive: true });
 });

@@ -256,7 +256,8 @@ async function armSelfDestruct(remote, host, endsAt, { sleep, resolve }) {
   if (typeof url !== 'string' || !/^https:\/\/[^\s]+$/.test(url)) throw problem("It cannot delete itself: the gateway's answer has no url.");
   // It has no names before its tunnel is there, so it gets numbers.
   const addresses = (await resolve(new URL(url).hostname)).map((a) => a.address).slice(0, 4);
-  await order('arm', `self-destruct 1\nends ${endsAt}\nurl ${url}\n${addresses.map((a) => `address ${a}\n`).join('')}`);
+  const armed = await order('arm', `self-destruct 1\nends ${endsAt}\nurl ${url}\n${addresses.map((a) => `address ${a}\n`).join('')}`);
+  if (armed !== `Armed for ${endsAt}.`) throw problem(`It cannot delete itself: it said ${JSON.stringify(armed.slice(0, 80))}`);
 }
 
 // Unpacks the repositories in its home. Straight from here to there: they may
