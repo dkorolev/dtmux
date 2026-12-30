@@ -86,6 +86,7 @@ remotes:
     controller: [ssh, gateway.example, vms]   # required: the gateway that makes them
     image: sandbox-image        # required: the snapshot their disks are copied from
     loadKey: load-tunnel-key    # required: the image's command that takes the tunnel and its key
+    selfDestruct: self-destruct # the image's command that has it ask the gateway for its own deletion
     identity: ~/.ssh/id_ed25519 # required: its .pub is let in
     # What the form starts with, all optional; without it, the form asks.
     minutes: 50                 # it is deleted this long after it is made

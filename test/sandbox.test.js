@@ -97,6 +97,8 @@ test('its config: 50 minutes by default, and the page is told that it asks', () 
   const { sandbox } = parseConfig(CONFIG).remotes;
   assert.equal(sandbox.minutes, 50);
   assert.equal(sandbox.proxyExit, 'any');
+  assert.equal(sandbox.selfDestruct, null);
+  assert.throws(() => parseConfig(`${CONFIG}    selfDestruct: 'rm -rf x'\n`), /selfDestruct: must be the name/);
   const [page] = pageRemotes({ sandbox });
   assert.equal(page.asks, true);
   assert.equal(page.paid, false);
@@ -120,6 +122,9 @@ else if (a[0] === 'volume-create') { s.volumes.push({ name: a[1], status: 'avail
 else if (a[0] === 'vm-create') { s.vms.push({ name: a[1], address: 'unknown' }); lost(); say({ VmCreated: {} }); }
 else if (a[0] === 'vm-delete') { s.vms = s.vms.filter((v) => v.name !== a[1]); say({ ok: 1 }); }
 else if (a[0] === 'volume-delete') { s.volumes = s.volumes.filter((v) => v.name !== a[1]); say({ ok: 1 }); }
+else if (a[0] === 'self-destruct-register') { lost(); say({ SelfDestructRegistered: { url: 'https://gateway.example/self-destruct/v1' } }); }
+else if (a.includes('self-destruct') && a.includes('new')) say({ VmExec: { exit: 0, stdout: 'ab'.repeat(32) + '\\n' } });
+else if (a.includes('self-destruct') && fs.existsSync(dir + '/no-arm')) say({ VmExec: { exit: 1, stdout: 'The gateway did not confirm it: it answered 401\\n' } });
 else if (a.includes('load-tunnel-key')) say({ VmExec: fs.existsSync(dir + '/no-proxy') ? { exit: 1, stdout: 'The tunnel did not open.' } : { exit: 0, stdout: 'Loaded' } });
 else if (a.includes('bash')) say({ VmExec: { exit: 0, stdout: '${hostKey} root@x\\n' } });
 else say({ VmExec: { exit: 0, stdout: '' } });
@@ -128,7 +133,7 @@ function setup() {
   const extra = [];
   const dir = files();
   fs.writeFileSync(path.join(dir, 'gateway.cjs'), GATEWAY);
-  const kind = makeSandboxKind({ expandHome: (p) => p, knownHosts: path.join(dir, 'known'), pause: async () => {}, run: async (...a) => (extra.push(['run', a[3], a[4].stdin]), { code: extra.length < 2 ? 255 : 0, err: 'lost' }), send: async (...a) => (extra.push(['send', a[3], a[4]]), null) });
+  const kind = makeSandboxKind({ expandHome: (p) => p, resolve: async (h) => [{ address: h === 'gateway.example' ? '192.0.2.50' : '?' }, { address: '2001:db8::50' }], knownHosts: path.join(dir, 'known'), pause: async () => {}, run: async (...a) => (extra.push(['run', a[3], a[4].stdin]), { code: extra.length < 2 ? 255 : 0, err: 'lost' }), send: async (...a) => (extra.push(['send', a[3], a[4]]), null) });
   const remote = { controller: [process.execPath, path.join(dir, 'gateway.cjs'), dir], image: 'img', loadKey: 'load-tunnel-key', diskGb: 10, gatewayKey: 'gw', hostPrefix: 'agent-sandbox', identity: path.join(dir, 'id') };
   const choice = { minutes: 50, plan: 'small', key: 'KEY', proxy: { user: 'me', host: 'p', port: 22, addresses: ['192.0.2.1'], hostKey, exit: 'any' } };
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json')));
@@ -145,16 +150,44 @@ test('a sandbox is made, found and deleted with its disk', async () => {
   assert.equal(fs.readFileSync(path.join(dir, 'known'), 'utf8'), `192.0.2.7 ${hostKey}\n`);
   const seen = calls();
   // The secret goes to stdin, never into the words of a command; and our key is in before the proxy's.
+  assert.ok(!seen.some((c) => c.a.join(' ').includes('self-destruct')));
   assert.ok(!seen.some((c) => c.a.join(' ').includes('KEY')));
   const at = (word) => seen.findIndex((c) => c.a.includes(word));
   assert.ok(at('bash') > 0 && at('bash') < at('load-tunnel-key'));
   assert.match(seen[at('bash')].a.at(-1), /^set -eu\n/); // quoted once, by the call, for ssh
-  assert.match(seen[at('bash')].input, /^ssh-ed25519 AAAAmine me\n\d{10}\n$/);
+  assert.match(seen[at('bash')].input, /^\d{10}\n$/);
+  assert.equal(seen.filter((c) => c.a.includes('bash'))[1].input, 'ssh-ed25519 AAAAmine me\n');
   assert.equal(seen[at('load-tunnel-key')].input, `egress-proxy 1\naddress 192.0.2.1\nport 22\nuser me\nhostkey ${hostKey}\nexit any\nKEY\n`);
   assert.equal((await kind.lookup(remote, m.host)).address, '192.0.2.7');
   await kind.remove(remote, m.host);
   assert.deepEqual(state(), { vms: [], volumes: [] });
   assert.match((await kind.lookup(remote, m.host)).gone, /is gone/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('it is set to delete itself before anybody gets in, or it is not made', async () => {
+  const { dir, kind, remote, choice, state, calls } = setup();
+  remote.selfDestruct = 'self-destruct';
+  fs.writeFileSync(path.join(dir, 'lose-self-destruct-register'), '');
+  const m = await kind.create(remote, 'new-x', () => {}, { choice, named() {} });
+  const seen = calls();
+  const all = (test) => seen.flatMap((c, i) => (test(c) ? [i] : []));
+  const registered = all((c) => c.a[0] === 'self-destruct-register');
+  assert.equal(registered.length, 2); // the lost answer was asked for again, with the same words
+  for (const i of registered) assert.deepEqual(seen[i].a, ['self-destruct-register', m.host, '--volume', `${m.host}-disk`, '--key-sha256', 'ab'.repeat(32)]);
+  const [arm] = all((c) => c.a.at(-1) === 'arm');
+  assert.equal(seen[arm].input, `self-destruct 1\nends ${endOf(m.host) / 1000}\nurl https://gateway.example/self-destruct/v1\naddress 192.0.2.50\naddress 2001:db8::50\n`);
+  // Neither our key nor the tunnel's is there before.
+  assert.ok(registered[1] < arm && arm < Math.min(...all((c) => c.input.includes('AAAAmine') || c.input.includes('KEY'))));
+  await kind.remove(remote, m.host);
+
+  fs.writeFileSync(path.join(dir, 'no-arm'), '');
+  fs.rmSync(path.join(dir, 'calls'));
+  const said = [];
+  await assert.rejects(kind.create(remote, 'new-x', (t) => said.push(t), { choice, named() {} }), /No sandbox was made/);
+  assert.ok(said.some((t) => /cannot delete itself: .*answered 401/.test(t)), said.join('|'));
+  assert.ok(!calls().some((c) => c.input.includes('AAAAmine') || c.input.includes('KEY')));
+  assert.deepEqual(state(), { vms: [], volumes: [] });
   fs.rmSync(dir, { recursive: true });
 });
 

@@ -23,6 +23,7 @@
 //       controller: [ssh, gateway.example, vms]   # the gateway that makes them
 //       image: sandbox-image         # the snapshot that their disks are copied from
 //       loadKey: load-tunnel-key     # the image's command that takes the tunnel and its key
+//       selfDestruct: self-destruct  # the image's command that has it ask for its own deletion
 //       identity: ~/.ssh/id_ed25519  # required here; its .pub is let in
 //     What the form starts with, all optional; without it, the form asks:
 //       minutes: 50
@@ -120,6 +121,7 @@ const KIND_FIELDS = {
     identity: [(v) => (isStr(v) ? null : 'must be the path of an ssh private key'), undefined],
     image: [(v) => (isStr(v) ? null : 'must be the name of a snapshot'), undefined],
     loadKey: [(v) => (typeof v === 'string' && /^[\w./][\w./-]*$/.test(v) ? null : 'must be the name of a command in the image'), undefined],
+    selfDestruct: [(v) => (v === null || (typeof v === 'string' && /^[\w./][\w./-]*$/.test(v)) ? null : 'must be the name of a command in the image'), null],
     plan: [(v) => (isPlan(v) ? null : 'must be a plan name'), null],
     sizes: [(v) => (isMap(v) && Object.keys(v).length && Object.entries(v).every(([k, l]) => isPlan(k) && isStr(l) && l.length <= 45) ? null : 'must be a mapping of plan names to what to call them (at most 45 characters)'), null],
     signIns: [(v) => (Array.isArray(v) && v.every((n) => ['claude', 'codex', 'grok'].includes(n)) ? null : 'must be a list of claude, codex, grok'), []],
