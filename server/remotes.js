@@ -49,6 +49,8 @@ export const currentRemotes = () => loadConfig().remotes ?? {};
 
 // The name a new tab of `remote` starts with (its kind decides).
 export const newHost = (remote) => kindOf(remote).newHost(remote);
+// And what its tab is called.
+export const newTitle = (remote, host) => kindOf(remote).title?.(host) ?? host;
 
 // The shell command a remote tab's pane runs. `create`: make the VM if it
 // does not exist yet (a new tab); otherwise only join it (a reopened tab),

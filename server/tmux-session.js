@@ -72,7 +72,7 @@ import { closeAgents } from './agent-close.js';
 import { recordBranches, restoreBranch } from './git-branch.js';
 import { savedFor, allSaved, takeSaved, addSaved, renameSaved, savedEvents, newWindowId, ID_OPTION, tabOrderFor, saveTabOrder } from './saved-windows.js';
 import { issueDeleteCode, takeDeleteCode } from './delete-codes.js';
-import { REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCRIPTION, parseRemote, remoteValue, currentRemotes, newHost, remoteCommand } from './remotes.js';
+import { newTitle, REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCRIPTION, parseRemote, remoteValue, currentRemotes, newHost, remoteCommand } from './remotes.js';
 import { pageRemotes } from './remote-config.js';
 import { WATCH_FORMAT, WATCH_OPTION, parseWatch, parseWatchInput, watchCommand, watchInputProblem, watchTarget, watchValue } from './tmux-watch.js';
 import { SPLIT_HOOK, remoteAction, actionKeys } from './remote-keys.js';
@@ -1418,7 +1418,7 @@ function bridge(ws, opts) {
     }
     if (!remote) return send({ t: 'notice', text: `No remote "${name}" in ~/.dtmux.yaml any more.`, kind: 'bad' });
     const host = newHost(remote);
-    openRemote({ name, host }, newWindowId(), host, { create: true });
+    openRemote({ name, host }, newWindowId(), newTitle(remote, host), { create: true });
   }
 
   // Swap windows until tmux's index order matches the page's tab order, so

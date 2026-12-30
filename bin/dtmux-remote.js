@@ -85,8 +85,8 @@ async function main() {
     tmux('set-option', '-w', '@dtmux_remote_addr', known);
     if (up) tmux('set-option', '-w', '@dtmux_remote_up', String(up));
     if ((await connect(known, false, { probe: true })) !== 'unreachable') return;
-    warn(`${known} does not answer; asking the controller (${remote.controller.join(' ')}) ${kind.lookupWhat}…`);
-  } else say(`${remote.label} ${kind.noun} ${host}: asking the controller (${remote.controller.join(' ')}) ${kind.lookupWhat}…`);
+    warn(`${known} does not answer; asking ${controller()} ${kind.lookupWhat}…`);
+  } else if (!(mayCreate && kind.ask)) say(`${remote.label} ${kind.noun} ${host}: asking ${controller()} ${kind.lookupWhat}…`);
   // The controller is reached over the network, and making a machine can take
   // minutes: a dropped connection to it is retried, picking up where things are.
   for (;;) {
@@ -107,6 +107,10 @@ async function main() {
   }
 }
 
+// Who is asked about machines, in words. A kind with a form of its own keeps
+// the command out of sight.
+const controller = () => (kind.ask ? 'its controller' : `the controller (${remote.controller.join(' ')})`);
+
 // Make or find the machine: { address, upSince, fresh } (fresh: just made),
 // or null when you chose to close the tab instead of making a new one.
 async function settle() {
@@ -117,7 +121,7 @@ async function settle() {
     say(`${host} is being made; waiting for it…`);
     return found.making();
   }
-  if (found.none && mayCreate) return make();
+  if (found.none && mayCreate) return askAndMake();
   warn(found.gone ?? `${host} is not there.`);
   const again = `Press Enter to make a new ${remote.label} ${kind.noun} (${kind.lifetime(remote)}), Esc to close this tab.`;
   const choice = await askKey(again, ['\r', '\n', '\x1b']);
@@ -125,7 +129,14 @@ async function settle() {
   host = kind.newHost(remote);
   adopt(host);
   mayCreate = true;
-  return make();
+  return askAndMake();
+}
+
+// Some kinds ask first what the new machine is to be like; null: not wanted.
+async function askAndMake() {
+  if (!kind.ask) return make();
+  const choice = await interactive(() => kind.ask(remote));
+  return choice && make(choice);
 }
 
 // `promise`, calling `tell(seconds)` every 10s until it settles: a slow call
@@ -144,13 +155,20 @@ async function waiting(promise, tell) {
 // so the daemon deletes it should this tab go without deleting it. A tab
 // closing meanwhile (SIGHUP) does not stop this: the machine is still
 // recorded, then the helper exits.
-async function make() {
+async function make(choice) {
   making = true;
   const started = Date.now();
   journal('remote.helper.make.start', { remote: name, host, pane: process.env.TMUX_PANE ?? null });
   try {
     if (!kind.namedByCreate) recordMachine(name, host);
-    const m = await kind.create(remote, host, say);
+    const m = await kind.create(remote, host, say, {
+      choice,
+      named(chosen) {
+        recordMachine(name, chosen);
+        host = chosen;
+        adopt(host);
+      },
+    });
     recordMachine(name, m.host);
     madeHere = true;
     if (m.host !== host) {
@@ -177,7 +195,7 @@ function adopt(newHost) {
   tmux('set-option', '-w', '@dtmux_remote', `${name}/${newHost}`);
   tmux('set-option', '-wu', '@dtmux_remote_addr');
   tmux('set-option', '-wu', '@dtmux_remote_up');
-  tmux('rename-window', newHost);
+  tmux('rename-window', kind.title?.(newHost) ?? newHost);
 }
 
 // A command on this tab's own window, in dtmux's tmux.
@@ -208,6 +226,7 @@ async function connect(address, fresh, { probe = false } = {}) {
   // that is said, not covered up by a new empty session.
   let tmuxSince = null;
   let expectNew = fresh || madeHere;
+  const warnings = warnBeforeEnd(base);
   try {
     for (;;) {
       if (!booting && (tries || !probe)) say(`ssh ${user}@${address}${remote.jump ? ` via ${remote.jump}` : ''}  (${remote.label} ${kind.noun} ${host})`);
@@ -305,6 +324,10 @@ async function connect(address, fresh, { probe = false } = {}) {
         }
         return;
       }
+      if (isOver()) {
+        warn(`The time of this ${remote.label} was up: it is deleted.`);
+        return finish();
+      }
       tries++;
       if (probe && tries === 1) return 'unreachable';
       // A new VM's sshd takes a moment to come up.
@@ -336,7 +359,23 @@ async function connect(address, fresh, { probe = false } = {}) {
     }
   } finally {
     clearInterval(keepAlive);
+    warnings.forEach(clearTimeout);
   }
+}
+
+const isOver = () => Date.now() > (kind.endOf?.(host) ?? Infinity);
+
+// A machine with an end says so on its own screen 10 and 2 minutes before.
+function warnBeforeEnd(base) {
+  const end = kind.endOf?.(host);
+  if (!end) return [];
+  return [10, 2]
+    .filter((min) => end - min * 60000 > Date.now())
+    .map((min) => {
+      const text = `This ${remote.label} is deleted in ${min} minutes, with everything in it.`;
+      const tell = () => sshOut(base, `tmux display-message -d 15000 ${shellQuote(text)}`);
+      return setTimeout(tell, Math.min(end - min * 60000 - Date.now(), 2 ** 31 - 1));
+    });
 }
 
 // The machine's tmux was detached (or could not be asked), or the

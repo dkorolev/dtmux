@@ -14,6 +14,10 @@
 //   remove(remote, host)       delete it for good
 //   namedByCreate              the host's name comes from create (else it is
 //                              chosen first, and recorded before create)
+//   ask(remote)                what a new one is to be like, asked in the tab; it goes
+//                              to create with named(host), which records its name
+//   title(host)                the name of its tab (else the host)
+//   endOf(host)                unix ms at which its time is up: the daemon deletes it then
 //   keepAlive                  touch a file now and then while connected
 //                              (machines that are deleted when idle)
 //
@@ -23,7 +27,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import os from 'node:os';
 import { shellQuote } from './agent-resume.js';
+import { makeSandboxKind } from './sandbox.js';
 import { STATE_DIR, LOG_FILE } from './paths.js';
 
 // ssh master connections. A short, fixed directory: a unix socket path has a
@@ -249,7 +255,9 @@ const devbox = {
   },
 };
 
-export const KINDS = { 'vm-ctl': vmCtl, 'devbox-ctl': devbox };
+const sandbox = makeSandboxKind({ expandHome: (p) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p) });
+
+export const KINDS = { 'vm-ctl': vmCtl, 'devbox-ctl': devbox, sandbox };
 export const kindOf = (remote) => KINDS[remote.kind];
 
 // Every machine deletion goes through here, wherever it comes from (the page,

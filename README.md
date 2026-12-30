@@ -61,7 +61,7 @@ gh (the check image, with Rebuild) and which container runtime is in use.
 A tab can live on a remote machine instead of this one. Right-click (or
 long-press) `+` for a new tab on one of the remotes in `~/.dtmux.yaml`; its
 tabs wear its color. Nothing about a remote is built in: how to reach its
-controller, the key and the machine's lifetime are all in the config. Two
+controller, the key and the machine's lifetime are all in the config. Three
 kinds so far (see `server/remote-kinds.js`):
 
 ```yaml
@@ -80,6 +80,25 @@ remotes:
     kind: devbox-ctl            # an account per tab on one host, made by devbox-ctl
     controller: [ssh, devbox, devbox-ctl]
     address: your.hetzner.dns.name       # required: where to ssh into an account
+  sandbox:
+    kind: sandbox               # a VM without root, behind an SSH tunnel, for some minutes
+    label: Sandbox
+    controller: [ssh, gateway.example, vms]   # required: the gateway that makes them
+    image: sandbox-image        # required: the snapshot their disks are copied from
+    loadKey: load-tunnel-key    # required: the image's command that takes the tunnel and its key
+    identity: ~/.ssh/id_ed25519 # required: its .pub is let in
+    # What the form starts with, all optional; without it, the form asks.
+    minutes: 50                 # it is deleted this long after it is made
+    sizes:                      # the provider's plans to choose from, and what to call them
+      small: 1 GB of memory, 1 CPU
+      large: 4 GB of memory, 2 CPUs
+    plan: small                 # the one chosen at first
+    proxy: user@proxy.example   # an SSH server; all traffic leaves through it
+    proxyKey: ~/.ssh/proxy      # the key for it
+    proxyExit: any              # or the IPv4 address to be seen as
+    proxyHostKey: ssh-ed25519 … # else the one in ~/.ssh/known_hosts
+    signIns: [codex]            # ticked at first, of claude, codex and grok
+    claudeToken: ~/.env:NAME    # a `claude setup-token` token; a file, or NAME= in one
   # every kind, optional:
   #   label: Cloud              # shown on the page (default: the name)
   #   color: "#c58af9"          # tab tint (default: purple for vm-ctl, orange for devbox-ctl)
@@ -107,6 +126,32 @@ remotes:
   address does not answer. ssh connections are shared and kept open for
   hours (ControlMaster), so rejoining reuses one instead of logging in again:
   under a second where a fresh login takes several.
+- **Sandboxes** ask first. The tab shows a form with the minutes to live, the
+  size and the SSH tunnel for going to the internet, filled in from the config; Esc closes it and nothing is
+  made. Making one takes a few minutes. Nobody in it has root, and its traffic
+  leaves through the proxy or not at all. The proxy's key is sent there once
+  and kept in memory, out of reach of the login user; it is never in the
+  arguments of a command. The first shell says that it is a sandbox and its
+  location, with the IP address; `sandbox` says it
+  again. The end of its time is in its name (`agent-sandbox-<8 hex>-<unix
+  time>`): 10 and 2 minutes before, its screen says so, and then the daemon
+  deletes the VM and its disk, with a tab open or not. **That takes a running
+  dtmux**: while this computer sleeps, an overdue one stays and keeps costing. After a
+  reboot of the VM the key is gone, and with it the network: make a new one
+  (`server/sandbox.js`, the form in `server/dialog.js`).
+- **What a sandbox starts with** is chosen in the same form. *Repositories*:
+  type or paste a folder on this computer, or an address (`https://`,
+  `http://`, `ssh://`, `git@host:path`), and Enter adds it; several at once
+  work too. Each is cloned here, with this computer's access, into a
+  temporary folder, and that copy goes to `~/NAME` there before the first
+  shell starts. The sandbox gets no key or login for them. Of a folder,
+  only what its branches reach is taken, and if it is not clean the form
+  asks: take it as it is, only what is committed, or not at all. Files that
+  git ignores never go. *Claude, Codex, Grok Build auth*: each signs that
+  agent in as you, and whoever works in the sandbox can read it. Claude uses
+  `claudeToken`; of the other two the login of this computer is copied
+  without the part that renews it, so that no sandbox can sign this computer
+  out (`server/repos.js`, `server/signins.js`).
 - **Lifetimes.** Cloud VMs are deleted `ttlSeconds` after they are made.
   devbox accounts are deleted after 24 hours with no change in their home,
   so a connected tab touches `~/.dtmux-alive` there every 30 minutes. A tab
@@ -439,6 +484,10 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/shell-integration.js` | the rc-file lines `dtmux shell-integration` prints |
 | `server/tmux-bindings.js`  | spots bindings that open tmux prompts, fills them in |
 | `server/pty-session.js`    | plain-shell mode                                     |
+| `server/sandbox.js`        | sandboxes: made, given their proxy, deleted with their disk |
+| `server/repos.js`          | repositories for a sandbox: cloned here, checked, sent |
+| `server/signins.js`        | logins for a sandbox's agents, without what renews them |
+| `server/dialog.js`         | a form drawn with characters, for a tab's helper     |
 | `server/remote-ssh.js`     | ssh into a remote tab's machine (helper and daemon)  |
 | `server/remote-keys.js`    | pane commands of a remote tab act on the machine     |
 | `server/remote-agents.js`  | a remote tab's agents, written down to resume later  |
