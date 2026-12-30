@@ -4,11 +4,11 @@
 // remote-kinds.js for what each kind does with it).
 //
 //   remotes:
-//     lunanode:                      # the name tabs remember; [a-z0-9-]
-//       kind: lunanode-ctl           # VMs made by a lunanode-ctl controller
-//       controller: [ssh, lunanode, lunanode-ctl]   # how to run the controller
-//       seed: ~/.ssh/lunanode.seed   # caller seed, fed on stdin, never in argv
-//       plan: m.1s                   # optional; lunanode-ctl create --plan
+//     cloud:                         # the name tabs remember; [a-z0-9-]
+//       kind: vm-ctl                 # VMs made by a vm-ctl controller
+//       controller: [ssh, cloud, vm-ctl]            # how to run the controller
+//       seed: ~/.ssh/cloud.seed      # caller seed, fed on stdin, never in argv
+//       plan: small                  # create --plan
 //       image: Ubuntu 24.04          # optional; --image
 //       ipv4: false                  # optional; --ipv4 (a public IPv4 too; IPv6 only otherwise)
 //       ttlSeconds: 86400            # optional; the VM is deleted after this
@@ -19,10 +19,10 @@
 //       controller: [ssh, devbox, devbox-ctl]
 //       address: your.hetzner.dns.name        # where to ssh into an account directly
 //   and for every kind, optional:
-//       label: LunaNode              # shown on the page (default: the name)
+//       label: Cloud                 # shown on the page (default: the name)
 //       color: "#c58af9"             # the tint of its tabs (default per kind)
 //       identity: ~/.ssh/id_ed25519  # ssh -i
-//       jump: lunanode               # ssh through this host (e.g. to reach IPv6)
+//       jump: cloud                  # ssh through this host (e.g. to reach IPv6)
 //       attach: <remote command>     # what ssh runs there (see DEFAULT_ATTACH)
 import os from 'node:os';
 import { kindOf } from './remote-kinds.js';
@@ -71,19 +71,19 @@ const color = (v) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? nul
 const COMMON = {
   kind: [(v) => (KIND_FIELDS[v] ? null : `must be one of: ${Object.keys(KIND_FIELDS).join(', ')}`), undefined],
   controller: [
-    (v) => (Array.isArray(v) && v.length && v.every(isStr) ? null : 'must be a non-empty list of words, e.g. [ssh, lunanode, lunanode-ctl]'),
+    (v) => (Array.isArray(v) && v.length && v.every(isStr) ? null : 'must be a non-empty list of words, e.g. [ssh, cloud, vm-ctl]'),
     undefined,
   ],
   label: [(v) => (isStr(v) && v.length <= 40 ? null : 'must be a short name'), null],
   identity: [(v) => (isStr(v) ? null : 'must be the path of an ssh private key'), null],
-  jump: [(v) => (typeof v === 'string' && /^[\w@.:,\[\]-]+$/.test(v) ? null : 'must be an ssh destination, e.g. lunanode'), null],
+  jump: [(v) => (typeof v === 'string' && /^[\w@.:,\[\]-]+$/.test(v) ? null : 'must be an ssh destination, e.g. cloud'), null],
   attach: [(v) => (isStr(v) ? null : 'must be a shell command'), DEFAULT_ATTACH],
 };
 const KIND_FIELDS = {
-  'lunanode-ctl': {
+  'vm-ctl': {
     color: [color, '#c58af9'], // purple
     seed: [(v) => (isStr(v) ? null : 'must be the path of the caller seed file'), undefined],
-    plan: [(v) => (isStr(v) ? null : 'must be a plan name, e.g. m.1s'), 'm.1s'],
+    plan: [(v) => (isStr(v) ? null : 'must be the name of a plan'), undefined],
     image: [(v) => (isStr(v) ? null : 'must be an image name, e.g. Ubuntu 24.04'), 'Ubuntu 24.04'],
     ipv4: [(v) => (typeof v === 'boolean' ? null : 'must be true or false'), false],
     ttlSeconds: [
@@ -175,7 +175,7 @@ export const pageRemotes = (remotes) =>
       noun: kind.noun,
       fullNoun: kind.fullNoun ?? kind.noun,
       lifetime: kind.lifetime(r),
-      paid: r.kind === 'lunanode-ctl',
+      paid: r.kind === 'vm-ctl',
       plan: r.plan ?? null,
     };
   });

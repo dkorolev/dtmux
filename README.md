@@ -66,11 +66,11 @@ kinds so far (see `server/remote-kinds.js`):
 
 ```yaml
 remotes:
-  lunanode:                     # the name tabs remember: [a-z0-9-]
-    kind: lunanode-ctl          # a VM per tab, made by lunanode-ctl
-    controller: [ssh, lunanode, lunanode-ctl]   # required: how to run the controller
-    seed: ~/.ssh/lunanode.seed  # required: caller seed, fed on stdin, never in arguments
-    plan: m.1s                  # optional: create --plan
+  cloud:                        # the name tabs remember: [a-z0-9-]
+    kind: vm-ctl                # a VM per tab, made by vm-ctl
+    controller: [ssh, cloud, vm-ctl]            # required: how to run the controller
+    seed: ~/.ssh/cloud.seed     # required: caller seed, fed on stdin, never in arguments
+    plan: small                 # required: create --plan
     image: Ubuntu 24.04         # optional: create --image
     ipv4: false                 # optional: create --ipv4 (else IPv6 only)
     ttlSeconds: 86400           # optional: the VM is deleted this long after it is made
@@ -81,18 +81,18 @@ remotes:
     controller: [ssh, devbox, devbox-ctl]
     address: your.hetzner.dns.name       # required: where to ssh into an account
   # every kind, optional:
-  #   label: LunaNode           # shown on the page (default: the name)
-  #   color: "#c58af9"          # tab tint (default: purple for LunaNode, orange for devbox)
+  #   label: Cloud              # shown on the page (default: the name)
+  #   color: "#c58af9"          # tab tint (default: purple for vm-ctl, orange for devbox-ctl)
   #   identity: ~/.ssh/id_ed25519   # ssh -i
-  #   jump: lunanode            # ssh through this host, e.g. to reach IPv6
+  #   jump: cloud               # ssh through this host, e.g. to reach IPv6
   #   attach: …                 # what ssh runs there (default: the machine's tmux)
 ```
 
 `remotes` is read on every use, so edits count without a restart.
 
-- **A new tab makes a new machine.** LunaNode VMs cost money, so they are
+- **A new tab makes a new machine.** Cloud VMs cost money, so they are
   confirmed first. The tab's terminal shows the progress, then lands on the
-  machine. A LunaNode create is managed (run id `dtmux-<host>`), so a dropped
+  machine. A create is managed (run id `dtmux-<host>`), so a dropped
   connection to the controller, or a restart in the middle, waits for that
   same operation rather than making a second VM. A devbox account
   (`devbox-user-NNNNNN`) takes seconds and is free. Every controller call is
@@ -107,7 +107,7 @@ remotes:
   address does not answer. ssh connections are shared and kept open for
   hours (ControlMaster), so rejoining reuses one instead of logging in again:
   under a second where a fresh login takes several.
-- **Lifetimes.** LunaNode VMs are deleted `ttlSeconds` after they are made.
+- **Lifetimes.** Cloud VMs are deleted `ttlSeconds` after they are made.
   devbox accounts are deleted after 24 hours with no change in their home,
   so a connected tab touches `~/.dtmux-alive` there every 30 minutes. A tab
   whose machine is gone says so and offers to make a new one.
@@ -195,7 +195,7 @@ remotes:
 - **No VM is left behind.** Every machine dtmux makes is recorded in
   `~/.dtmux/machines.json` the moment its name is known (a tab closed while
   its machine is still being made records it all the same). Every 2 minutes
-  the daemon deletes recorded LunaNode VMs that no tab, live or dotted,
+  the daemon deletes recorded cloud VMs that no tab, live or dotted,
   stands for in two checks in a row: tabs that went without Delete (tmux's
   own kill-window, a crashed helper) take their VM with them too. A devbox
   account without a tab is left alone (logged once): devbox-ctl deletes it

@@ -33,20 +33,21 @@ test('every problem is listed at once', () => {
   assert.throws(() => parseConfig('port: x\nfoo: 1'), (e) => e.problems.length === 2);
 });
 
-const LUNA = `remotes:
-  lunanode:
-    kind: lunanode-ctl
-    controller: [ssh, lunanode, lunanode-ctl]
-    seed: ~/.ssh/lunanode.seed
+const CLOUD = `remotes:
+  cloud:
+    kind: vm-ctl
+    controller: [ssh, cloud, vm-ctl]
+    seed: ~/.ssh/cloud.seed
+    plan: small
 `;
 
 test('a remote gets its defaults, with ~ expanded', () => {
-  const r = parseConfig(LUNA).remotes.lunanode;
-  assert.equal(r.name, 'lunanode');
-  assert.equal(r.label, 'lunanode');
-  assert.deepEqual(r.controller, ['ssh', 'lunanode', 'lunanode-ctl']);
-  assert.ok(!r.seed.startsWith('~') && r.seed.endsWith('/.ssh/lunanode.seed'));
-  assert.equal(r.plan, 'm.1s');
+  const r = parseConfig(CLOUD).remotes.cloud;
+  assert.equal(r.name, 'cloud');
+  assert.equal(r.label, 'cloud');
+  assert.deepEqual(r.controller, ['ssh', 'cloud', 'vm-ctl']);
+  assert.ok(!r.seed.startsWith('~') && r.seed.endsWith('/.ssh/cloud.seed'));
+  assert.equal(r.plan, 'small');
   assert.equal(r.ttlSeconds, 86400);
   assert.equal(r.ipv4, false);
   assert.equal(r.jump, null);
@@ -56,11 +57,11 @@ test('a remote gets its defaults, with ~ expanded', () => {
 });
 
 test('remote settings are checked strictly', () => {
-  bad(LUNA + '    colour: red\n', /remotes\.lunanode: unknown key "colour"/);
-  bad(LUNA + '    ttlSeconds: 10\n', /remotes\.lunanode\.ttlSeconds: must be an integer from 60/);
-  bad(LUNA + '    color: blue\n', /remotes\.lunanode\.color: must be a color/);
-  bad('remotes:\n  lunanode:\n    kind: lunanode-ctl\n', /"controller" is required[\s\S]*"seed" is required/);
-  bad('remotes:\n  Luna_Node:\n    kind: x\n', /name must be lowercase/);
+  bad(CLOUD + '    colour: red\n', /remotes\.cloud: unknown key "colour"/);
+  bad(CLOUD + '    ttlSeconds: 10\n', /remotes\.cloud\.ttlSeconds: must be an integer from 60/);
+  bad(CLOUD + '    color: blue\n', /remotes\.cloud\.color: must be a color/);
+  bad('remotes:\n  cloud:\n    kind: vm-ctl\n', /"controller" is required[\s\S]*"seed" is required/);
+  bad('remotes:\n  My_Cloud:\n    kind: x\n', /name must be lowercase/);
   bad('remotes: [1]', /remotes: must be a mapping/);
 });
 
@@ -71,5 +72,5 @@ test('a devbox remote: its own keys, orange by default, address required', () =>
   assert.equal(r.seed, undefined);
   bad('remotes:\n  hetzner:\n    kind: devbox-ctl\n    controller: [ssh, devbox, devbox-ctl]\n', /"address" is required/);
   bad('remotes:\n  hetzner:\n    kind: devbox-ctl\n    controller: [x]\n    address: h\n    seed: s\n', /unknown key "seed"/);
-  bad('remotes:\n  x:\n    kind: nope\n    controller: [x]\n', /kind: must be one of: lunanode-ctl, devbox-ctl/);
+  bad('remotes:\n  x:\n    kind: nope\n    controller: [x]\n', /kind: must be one of: vm-ctl, devbox-ctl/);
 });
