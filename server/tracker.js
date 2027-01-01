@@ -207,9 +207,12 @@ export async function capture(paneId, { lines = 0 } = {}) {
   const nl = out.indexOf('\n');
   const [command, cols, rows, alternate, ...title] = out.slice(0, nl).split('\t');
   const text = out.slice(nl + 1).trimEnd();
+  // How many of the rows are above the screen.
+  const above = out.slice(nl + 1).split('\n').length - 1 - Number(rows);
+  const place = text.length <= MAX_CAPTURE && above >= 0 ? { above } : {};
   // Which rows the terminal broke, see soft-wraps.js.
   const wraps = text.length <= MAX_CAPTURE ? softWraps(text.split('\n'), joined.trimEnd().split('\n'), Number(cols)) : null;
-  return { text: text.slice(-MAX_CAPTURE), ...(wraps?.size ? { wraps } : {}), command, title: title.join('\t'), cols: Number(cols), rows: Number(rows), alternate: alternate === '1', at: Date.now() };
+  return { text: text.slice(-MAX_CAPTURE), ...place, ...(wraps?.size ? { wraps } : {}), command, title: title.join('\t'), cols: Number(cols), rows: Number(rows), alternate: alternate === '1', at: Date.now() };
 }
 
 // The rules answer at once, count along ("3/14"), and the model words the same

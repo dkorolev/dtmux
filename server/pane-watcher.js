@@ -7,7 +7,7 @@ import { agentOf } from './pane-info.js';
 import { unwrap } from './soft-wraps.js';
 import { withoutRecap, withoutOffered } from './screen-text.js';
 import { agentMeta, chooseEvidence, compose, evidenceOf, isCrowded, isStatusLine, pickByRules, splitPanel, withMeta, workOf } from './agent-report.js';
-import { SUSPENDED, exitText, hintBefore, isGenuine, startsAgent, typedIn, withoutIds } from './agent-exit.js';
+import { SUSPENDED, exitText, hintBefore, isGenuine, isSessionPicker, pickerRows, pickerText, startsAgent, typedIn, withoutIds } from './agent-exit.js';
 import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
 
 const SHELL = /^-?(?:ba|da|fi|k|c|tc|z)?sh$/i;
@@ -187,8 +187,17 @@ function unwrapped({ text, cols }) {
 
 // The same for an agent, which has lists, and by what tmux knows of its rows.
 function inOnePiece({ wraps, ...frame }) {
-  const { lines } = unwrap(frame.text.split('\n'), wraps);
-  return { ...frame, text: lines.join('\n') };
+  const { lines, at } = unwrap(frame.text.split('\n'), wraps);
+  const place = (row) => at[row] ?? lines.length + row - at.length;
+  return { ...frame, text: lines.join('\n'), ...(frame.above === undefined ? {} : { above: place(frame.above) }) };
+}
+
+// A frame without the lists of sessions that were closed since.
+function withoutLists(frame) {
+  const rows = frame.text.split('\n');
+  const gone = pickerRows(rows);
+  if (!gone.size) return frame;
+  return { ...frame, text: rows.filter((_, i) => !gone.has(i)).join('\n') };
 }
 
 // The screen without a command that is still being typed: that is no news.
@@ -316,6 +325,11 @@ function observe(tab, frame) {
   const agent = agentOf(command);
   if (agent) frame = withoutTrimmings(frame, agent);
   else frame = { ...frame, text: unwrapped(frame) };
+  // A list of sessions is the titles of other work. It says only that one is to
+  // be chosen, and a list that was closed says nothing.
+  if (agent && !tab.pane.dead && isSessionPicker(frame.text.split('\n').slice(frame.above ?? 0), agent))
+    return { command, text: '', rules: { state: 'waiting', summary: pickerText(agent) }, certain: true, quoted: true, version: tab.version, needsModel: false, report: { agent } };
+  if (agent) frame = withoutLists(frame);
   if (SHELL.test(command) && !tab.pane.dead && !tab.running && tab.sample && (tab.sample.rules.state === 'idle' || !SHELL.test(tab.sample.command)))
     frame = { ...frame, text: withoutTyped(frame.text, tab.prompt) };
   if (agent) Object.assign(tab, { was: agent, left: null });

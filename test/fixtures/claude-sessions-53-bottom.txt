@@ -1,0 +1,16 @@
+
+─────────────────────────────────────────────────────
+  Resume session (4 of 4)
+
+  ⌕ type to search
+    work
+
+  ↑ River report
+    1 day ago · HEAD · 1.2KB
+
+  ❯ Museum archive
+    4 days ago · HEAD · 1.3KB
+
+  space to preview · ctrl+a to show all projects ·
+  ctrl+b to only show current branch · ctrl+r to
+  rename · esc to close
