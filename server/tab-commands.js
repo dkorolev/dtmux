@@ -15,6 +15,7 @@ import { makeKeyboard } from './tab-input.js';
 import { readMenu } from './tab-menu.js';
 import { RECAP_LINES, RECAP_MODELS, recapSession, showRecap } from './session-recap.js';
 import { modelProblem } from './watcher-ollama.js';
+import { FINAL_MODEL, FinalError, finalKey, finalProblem, finalRecap } from './recap-final.js';
 import { VIEWS, VIEW_FORMAT, parseView, viewCommand } from './tab-view.js';
 import { TMUX_BIN, TMUX_SOCKET, tmuxArgs } from './tmux-control.js';
 import { WATCH_FORMAT } from './tmux-watch.js';
@@ -23,7 +24,7 @@ import { TRACK_FORMAT } from './tracker.js';
 export const TAB_USAGE = `usage: dtmux tabs [--json]
        dtmux tab status TARGET [--json]
        dtmux tab screen TARGET
-       dtmux tab recap  TARGET [--json]
+       dtmux tab recap  TARGET [--final] [--json]
        dtmux tab view   TARGET [terminal | summary | split]
        dtmux tab ask    TARGET [--preview] "what should happen there"
        dtmux tab send   TARGET [--preview] "one exact line"
@@ -34,7 +35,9 @@ export const TAB_USAGE = `usage: dtmux tabs [--json]
   status  what each terminal of a tab is doing
   screen  the text of one terminal, with secrets masked
   recap   what happened in one terminal, as two local models tell it apart
-          from each other. Its secrets are taken out first
+          from each other. Its secrets are taken out first. With --final, a
+          hosted model of OpenCode Go writes one recap from those two, and
+          gets nothing else
   view    what a tracked tab shows in the browser, or change that; no tab
           comes to the front
   ask     work out what to type or press, show it, and do it after your yes.
@@ -255,11 +258,11 @@ export async function tabCommand(args, { input = process.stdin, output = process
   try {
     if (args.some((a) => a === '--help' || a === '-h') && !args.includes('--')) return print(TAB_USAGE), 0;
     const [command, ...rest] = args;
-    const [least, most, flag] = { tabs: [0, 0, 'json'], status: [1, 1, 'json'], screen: [1, 1], recap: [1, 1, 'json'], view: [1, 2], ask: [2, 2, 'preview'], send: [2, 2, 'preview'] }[command] ?? [];
+    const [least, most, flag] = { tabs: [0, 0, 'json'], status: [1, 1, 'json'], screen: [1, 1], recap: [1, 1, ['json', 'final']], view: [1, 2], ask: [2, 2, 'preview'], send: [2, 2, 'preview'] }[command] ?? [];
     if (least === undefined) throw new BadUse(command ? `There is no "dtmux tab ${seen(command)}".` : 'Say what to do with which tab.');
     let parsed;
     try {
-      parsed = parseArgs({ args: rest, allowPositionals: true, options: flag ? { [flag]: { type: 'boolean' } } : {} });
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: Object.fromEntries([flag ?? []].flat().map((name) => [name, { type: 'boolean' }])) });
     } catch (err) {
       throw new BadUse(err.message);
     }
@@ -291,12 +294,27 @@ export async function tabCommand(args, { input = process.stdin, output = process
       const rows = (await ask('capture-pane', '-p', '-J', '-S', `-${RECAP_LINES}`, '-t', id)).split('\n');
       const readings = await recapSession(rows, { state, models: recapModels(env) });
       if (!readings.length) throw new NotThere('This terminal shows nothing yet.');
-      if (values.json) print(JSON.stringify({ tab: { id: tab.id, name: tab.name }, pane: id, program, state, readings }, null, 2));
+      // Only when it is asked for does anything leave, and then only the recaps.
+      let final = null;
+      if (values.final) {
+        const recaps = readings.flatMap((r) => (r.recap ? [r.recap] : []));
+        const model = env.DTMUX_RECAP_FINAL_MODEL || FINAL_MODEL;
+        if (recaps.length < 2) final = { model, problem: 'The final recap needs the recaps of two local models.' };
+        else {
+          final = await finalRecap(recaps, { state, model, key: finalKey(env), ...(env.DTMUX_GO_ORIGIN ? { origin: env.DTMUX_GO_ORIGIN } : {}) }).catch((err) => {
+            if (!(err instanceof FinalError)) throw err;
+            return { model, problem: finalProblem(err.code, model) };
+          });
+        }
+      }
+      if (values.json) print(JSON.stringify({ tab: { id: tab.id, name: tab.name }, pane: id, program, state, ...(final ? { final } : {}), readings }, null, 2));
       else {
         print(`${seen(tab.name)} ${id}, ${seen(program)}, ${state}`);
+        if (final?.recap) print(`\n${showRecap(final.recap).split('\n').map(seen).join('\n')}${final.unsure.length ? `\n  The two models disagree\n${final.unsure.map((u) => `     - ${seen(u)}`).join('\n')}` : ''}\n\nWritten by ${final.model} from the two recaps below.`);
+        else if (final) print(`\nNo final recap. ${final.problem}`);
         for (const r of readings) print(`\n${r.model}\n${r.recap ? showRecap(r.recap).split('\n').map(seen).join('\n') : `  ${modelProblem(r.problem, r.model)}`}`);
       }
-      if (!readings.some((r) => r.recap)) return 1;
+      if (!readings.some((r) => r.recap) || (final && !final.recap)) return 1;
     } else return await act(found, command === 'ask' ? { instruction: text } : { text }, { preview: values.preview, input, output, print });
     return 0;
   } catch (err) {
