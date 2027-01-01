@@ -678,12 +678,14 @@ body {
 .confirm-delete input.wrong {
   border-color: #ff6b6b;
 }
-.confirm-delete .buttons {
+.confirm-delete .buttons,
+.tab-control .buttons {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
 }
-.confirm-delete button {
+.confirm-delete button,
+.tab-control button {
   font: inherit;
   padding: 6px 14px;
   border-radius: 5px;
@@ -733,6 +735,83 @@ body {
   border-color: #65cf84;
   background: #2d7a45;
   color: #fff;
+}
+
+.tab-control {
+  width: min(580px, calc(100% - 32px));
+  box-sizing: border-box;
+  padding: 18px 20px;
+  color: var(--fg);
+  background: var(--bar-bg);
+  border: 1px solid #555;
+  border-radius: 8px;
+  box-shadow: 0 10px 30px #000c;
+  overflow-wrap: anywhere;
+}
+.tab-control::backdrop {
+  background: #0009;
+}
+.tab-control strong {
+  font-size: 17px;
+}
+.tab-control label span {
+  display: block;
+  margin: 16px 0 6px;
+}
+.tab-control textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font: 14px/1.4 ui-monospace, Menlo, monospace;
+  color: var(--fg);
+  background: #191919;
+  border: 1px solid #555;
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+.tab-control textarea:focus {
+  outline: 1px solid var(--accent);
+}
+.tab-control label + label textarea {
+  field-sizing: content;
+  min-height: 5em;
+  max-height: 32vh;
+}
+.tab-control p {
+  line-height: 1.4;
+}
+.tab-control p.what {
+  color: #aaa;
+}
+.tab-control p:empty {
+  display: none;
+}
+.tab-control,
+.tab-control button {
+  font-size: 15px;
+}
+@media (max-width: 560px) {
+  .tab-control {
+    width: calc(100% - 16px);
+    max-height: calc(100% - 16px);
+    padding: 14px;
+  }
+  .tab-control textarea {
+    font-size: 16px; /* iOS zooms in on anything smaller */
+  }
+}
+.tab-control button.primary {
+  background: #1c5fa8;
+  border-color: var(--accent);
+  color: #fff;
+}
+.tab-control button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tab-control button:enabled:hover {
+  border-color: var(--accent);
 }
 
 /* Renaming a tab in place. */
@@ -1408,6 +1487,9 @@ body {
   border-radius: 5px;
   cursor: pointer;
 }
+.tab-summary button.ask {
+  border-color: var(--accent);
+}
 .tab-summary button:hover,
 .tab-summary button:focus-visible {
   border-color: var(--accent);
@@ -1593,7 +1675,13 @@ body {
     font-size: 16px;
   }
   .tab-summary .buttons {
+    flex-wrap: wrap;
+    gap: 6px;
     width: 100%;
+  }
+  .tab-summary .buttons button {
+    padding: 6px 8px;
+    white-space: nowrap;
   }
   .tab-summary li {
     flex-wrap: wrap;

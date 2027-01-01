@@ -150,9 +150,9 @@ test('the recording folder is not on the summary, and More opens the menu of the
   const v = view(t, { onMenu: (...at) => asked.push(at) });
   v.update('tab', status([]));
   const buttons = v.el.all((e) => e.tag === 'button');
-  assert.deepEqual(buttons.map((b) => b.textContent), ['Show terminal', 'More…']);
+  assert.deepEqual(buttons.map((b) => b.textContent), ['Give instruction…', 'Show terminal', 'More…']);
   assert.ok(!v.el.textContent.includes('/recordings'));
-  buttons[1].fire('click');
+  buttons[2].fire('click');
   assert.deepEqual(asked, [[3, 4]]);
 });
 
