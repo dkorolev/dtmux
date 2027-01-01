@@ -416,6 +416,12 @@ waiting for you to choose one. The titles in that list are of other work, so the
 are kept out of summaries, stored files and what the local model is given, also
 after the list was closed and has scrolled up.
 
+`opencode run` takes one request and leaves when it is done. While it runs, the
+summary names its latest tool and the files it wrote. Once the shell is back, the
+summary quotes what OpenCode said at the end, or says that it said nothing, was
+interrupted or stopped with an error. The tools it ran are not taken for
+commands that you typed.
+
 When a coding agent exits, the summary says so once the shell is back, and that
 the session can be resumed if the agent printed how. A suspended agent and one
 that lost its connection are told apart. The resume command and its session ID
@@ -675,6 +681,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/agent-exit.js`     | tells how a coding agent's session ended             |
 | `server/soft-wraps.js`     | finds the rows that the terminal broke               |
 | `server/screen-text.js`    | leaves out what on an agent's screen is no news      |
+| `server/opencode-screen.js`| reads what `opencode run` left on the screen         |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |

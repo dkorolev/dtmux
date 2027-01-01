@@ -6,6 +6,7 @@ import { AlertScanner } from './pane-alerts.js';
 import { agentOf } from './pane-info.js';
 import { unwrap } from './soft-wraps.js';
 import { withoutRecap, withoutOffered } from './screen-text.js';
+import { readRun } from './opencode-screen.js';
 import { agentMeta, chooseEvidence, compose, evidenceOf, isCrowded, isStatusLine, pickByRules, splitPanel, withMeta, workOf } from './agent-report.js';
 import { SUSPENDED, exitText, hintBefore, isGenuine, isSessionPicker, pickerRows, pickerText, startsAgent, typedIn, withoutIds } from './agent-exit.js';
 import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
@@ -320,9 +321,31 @@ function withoutTrimmings(frame, agent) {
   return { ...frame, text: rows.join('\n') };
 }
 
+// `opencode run`, while it goes on and once it is over, see opencode-screen.js.
+// Its tools look like commands of the shell, and are none.
+const OPENCODE = 'opencode';
+function observeRun(tab, frame, command, agent) {
+  if (tab.pane.dead || frame.alternate || (agent && agent !== OPENCODE)) return null;
+  const { text } = frame.wraps ? inOnePiece(frame) : { text: unwrapped(frame) };
+  const shell = SHELL.test(command);
+  const run = readRun(text, { prompt: tab.prompt, inside: agent === OPENCODE || tab.was === OPENCODE, running: !shell, exit: shell ? tab.exit : undefined });
+  if (!run || (run.over && !run.followed && SUSPENDED.test(allLines(text).at(-2) ?? ''))) return null;
+  if (run.followed) return tab.was === OPENCODE ? { before: { state: run.state, summary: run.summary, report: { agent: OPENCODE, ...(run.model ? { model: run.model } : {}) } } } : null;
+  // The tool that it runs can be in front for a moment.
+  if (!run.over && !agent && !shell && tab.was !== OPENCODE) return null;
+  if (run.over) Object.assign(tab, { was: null, left: null });
+  else tab.was = OPENCODE;
+  const auth = run.problem && evidence([run.problem.replace(/^(?:✗ )?Error: ?/, '')], 'OpenCode', true);
+  const rules = auth?.state === 'logged-out' ? auth : { state: run.state, summary: run.summary };
+  const meta = { agent: OPENCODE, ...(run.model ? { model: run.model } : {}) };
+  return { sample: { command, text: run.over ? '' : run.summary, rules, certain: true, quoted: true, atPrompt: run.over, agent: run.over ? null : OPENCODE, version: tab.version, needsModel: false, event: run.over, meta, report: { ...meta } } };
+}
+
 function observe(tab, frame) {
   const command = frame.command || tab.pane.command || '';
   const agent = agentOf(command);
+  const run = observeRun(tab, frame, command, agent);
+  if (run?.sample) return run.sample;
   if (agent) frame = withoutTrimmings(frame, agent);
   else frame = { ...frame, text: unwrapped(frame) };
   // A list of sessions is the titles of other work. It says only that one is to
@@ -344,6 +367,8 @@ function observe(tab, frame) {
   const program = /^[a-z][a-z0-9.+-]{0,25}$/i.test(command) ? command : 'The program';
   const name = agent || (shell ? 'The command' : program);
   const after = agent || tab.pane.dead ? {} : afterAgent(tab, frame.text, shell);
+  const ended = run?.before && after.before ? run.before : null;
+  if (ended) after.before = ended.summary;
   const ends = (PROMPT.test(lines.at(-1)) ? lines.slice(0, -1) : lines).slice(-2).join('\n');
   // Not for a model, or for a summary, whoever printed it.
   if (after.hint) lines = lines.filter((line) => !withoutIds(allLines(frame.text)).slice(after.hint.start, after.hint.start + 5).includes(line) || PROMPT.test(line));
@@ -402,7 +427,7 @@ function observe(tab, frame) {
   const ran = atPrompt && after.typed && !tab.exit && ['idle', 'error'].includes(rules.state);
   if (ran) rules.summary = ranText(after.typed, after.output);
   let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out' && !(ran && rules.state === 'idle' && after.output.length <= 1);
-  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel, ran: Boolean(ran), event: Boolean(ran && !needsModel), before: after.before };
+  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel, ran: Boolean(ran), event: Boolean(ran && !needsModel), before: after.before, ...(ended ? { ended } : {}) };
   if (!meta || rules.state === 'logged-out') return sample;
   // An agent's own words say more than that it works, and stay as they are.
   sample.units = units;
@@ -549,7 +574,7 @@ export function choosePast(moments, max = MAX_PAST) {
     else if (!sample.text && sample.rules.state !== 'idle') continue;
     const { state } = sample.rules;
     // It left, and a command has run since: two things in one look.
-    if (sample.before) seen.push({ seq: m.seq, at: m.at, state: 'idle', summary: sample.before, sample: { command: '', text: '', rules: { state: 'idle', summary: sample.before }, needsModel: false } });
+    if (sample.before) seen.push({ seq: m.seq, at: m.at, state: 'idle', summary: sample.before, ...sample.ended, sample: { command: '', text: '', rules: { state: 'idle', summary: sample.before }, needsModel: false } });
     const entry = { seq: m.seq, at: m.at, report: sample.report, sample, state: state === 'starting' ? 'working' : state, summary: wording(sample) };
     if (m.dead && m.text) {
       const last = wording({ ...observe({ version: 0, pane: { command: m.command } }, m), needsModel: true });
@@ -665,7 +690,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
         if (tab.last && sample.meta) publish(tab, { ...tab.last, report: withMeta(tab.last.report, sample.meta) });
         return;
       }
-      if (sample.before) publish(tab, { state: 'idle', summary: sample.before, model: 'rules', event: true }, sample);
+      if (sample.before) publish(tab, { state: 'idle', summary: sample.before, ...sample.ended, model: 'rules', event: true }, sample);
       tab.sample = sample;
       if (isBadAnswer(tab.failure) && prev?.text !== sample.text) tab.inferAt = Math.min(tab.inferAt, tab.triedAt + FRESH_MS);
       if (!same || !sample.needsModel || tab.last?.model === 'rules' || (sample.units?.length && PROGRESS.test(sample.rules.summary)) || sample.ran || (sample.certain && tab.last.state !== sample.rules.state)) publishRules(tab);
