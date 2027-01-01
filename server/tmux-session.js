@@ -343,6 +343,8 @@ function newWatch({ target, host, session }, send) {
 }
 
 // A tracked local tab, opened the way a saved window is.
+// What a program that is started elsewhere has to be told to find this dtmux.
+const MCP_ENV = Object.fromEntries(['DTMUX_STATE_DIR', 'DTMUX_TMUX_SOCKET', 'DTMUX_CONFIG'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 const newTracked = (dir = os.homedir()) => ({ id: newWindowId(), name: 'tracked', autoName: true, dir, tracked: true });
 
 function watchOptions(watch) {
@@ -559,7 +561,7 @@ function bridge(ws, opts) {
     const [name, prefix] = lines[0].split('\t');
     clientName = name;
     journal('session.bridge.hello', { session, clientName: name, prefix, savedCount: savedFor(session).length });
-    send({ t: 'hello', session, prefix, commit, build, remotes: remotesForPage() });
+    send({ t: 'hello', session, prefix, commit, build, remotes: remotesForPage(), mcpEnv: MCP_ENV });
     sendSavedWindows(session, send, true);
   });
   const onSavedChange = (s) => s === session && sendSavedWindows(session, send);

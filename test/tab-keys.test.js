@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isSessionPicker, pickerRows } from '../server/agent-exit.js';
-import { asksSecret, forModel, fromModel, keyName, keysAsked, planHere, planOf, validSteps } from '../server/key-plan.js';
+import { asksSecret, forModel, fromModel, goesOn, keyName, keysAsked, planHere, planOf, validSteps } from '../server/key-plan.js';
 import { runKeys } from '../server/key-run.js';
 import { makeTabControl } from '../server/tab-control.js';
 import { makeKeyboard, pressScript, runHere } from '../server/tab-input.js';
@@ -274,4 +274,25 @@ test('a real list in tmux: the approved session is opened, once, and nothing els
     spawnSync('tmux', ['-S', socket, 'kill-server']);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('an answer is not taken for a part of another word, nor a number in a title for a place', () => {
+  const ask = (...options) => ['⏺ Hi', '────────', ' Do you want to proceed?', ` ❯ 1. ${options[0]}`, ...options.slice(1).map((o, i) => `   ${i + 2}. ${o}`), '', ' Esc to cancel · Tab to amend'];
+  // "notes" and "now" are not a "no". The model or the user has to say what is.
+  for (const options of [['Yes, allow edits to notes.txt', 'Reject'], ['Yes, for now', 'Cancel'], ['Allow, there is no risk', 'Reject']])
+    for (const said of ['no', 'answer no', 'say “no”']) assert.equal(planned(said, ask(...options))?.plan, undefined, `${said}: ${options}`);
+  const node = ask('Yes', 'Yes, and don’t ask again for node', 'No, and tell Claude what to do');
+  assert.deepEqual([presses(planned('answer no', node)), presses(planned('yes', node)), presses(planned('option 3', node)), presses(planned('option 3 no', node))], ['down2 enter', 'enter', 'down2 enter', 'down2 enter']);
+  const list = ['  Resume session', '', '  ⌕ type to search', '', ...[3, 2, 1].flatMap((n, i) => [`${i ? '   ' : '  ❯'} Phase ${n} rollout`, `    ${i + 1} hours ago · main`, '']), '  space to preview · enter to resume · ctrl+a to show all projects · esc to close'];
+  for (const [said, title] of [['open the phase 1 session', 'Phase 1 rollout'], ['open phase 2', 'Phase 2 rollout'], ['open the 1st', 'Phase 3 rollout'], ['open session 3', 'Phase 1 rollout']]) assert.equal(planned(said, list).plan.target.label, title, said);
+  assert.equal(planned('open phase 7', list), null);
+});
+
+test('fields for tokens and codes are known, and Ctrl+M is Enter', () => {
+  const field = (text) => asksSecret({ rows: [text], y: '0' });
+  for (const text of ['Token:', 'GitHub token:', 'Enter code:', 'Enter the 6-digit code:', 'Enter the code sent to your phone:', 'Recovery key:', 'Password:']) assert.equal(field(text), true, text);
+  for (const text of ['Username:', 'Exit code:', 'Enter the source code folder:', 'Continue? [y/N]', '$']) assert.equal(field(text), false, text);
+  assert.deepEqual(['ctrl+m', '^M', 'ctrl-i'].map(keyName), ['enter', 'enter', 'tab']);
+  const on = (...steps) => goesOn(steps.map((s) => (s.length > 12 ? { text: s } : { key: s, count: 1 })));
+  assert.deepEqual([on('down', 'enter'), on('enter'), on('esc', 'esc'), on('enter', 'y'), on('ctrl+j', 'up'), goesOn([{ key: 'enter', count: 2 }]), goesOn([{ text: 'a' }, { key: 'enter', count: 1 }, { text: 'b' }])], [false, false, false, true, true, true, true]);
 });

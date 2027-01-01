@@ -5,6 +5,9 @@
 // run; tmux is only asked which tabs are open. Speaks revision 2026-07-28
 // (every request says its version) and, to clients that open with
 // `initialize`, the ones before it.
+//
+// With --control it is about one tab, which it can also type into: that is all
+// in mcp-control.js.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -17,7 +20,7 @@ import { TAB_ID, CursorError, listTabs, readPage, readTab, isGap } from './summa
 const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const META = 'io.modelcontextprotocol/';
-const SERVER = { name: 'dtmux', title: 'dtmux tab summaries', version: '0.1.0' };
+const READER = { name: 'dtmux', title: 'dtmux tab summaries', version: '0.1.0' };
 const MAX_MESSAGE = 1024 * 1024;
 const INSTRUCTIONS =
   'Summaries of what ran in the tracked terminal tabs of dtmux on this computer, open and closed. Find a tab with list_tabs, then read its history with get_summaries. ' +
@@ -135,11 +138,13 @@ function savedTabs() {
 }
 
 // A cursor names the last tab of its page: "<time>-<id>", or "after:<id>" by ID.
-async function listTool({ query = '', status, limit = 20, order = 'recent_first', cursor }) {
+// `only`: no other tab than this one.
+async function listTool({ query = '', status, limit = 20, order = 'recent_first', cursor }, only) {
   const from = cursor === undefined ? null : /^(\d{1,16})-([\w-]{1,64})$/.exec(cursor);
   const after = cursor === undefined ? null : /^after:([\w-]{1,64})$/.exec(cursor);
   if (cursor !== undefined && !from && !after) throw new BadInput('Unknown cursor.');
-  const [all, open] = await Promise.all([listTabs(RECORDINGS_DIR), openTabs()]);
+  const [every, open] = await Promise.all([listTabs(RECORDINGS_DIR), openTabs()]);
+  const all = only ? every.filter((tab) => tab.id === only) : every;
   const byId = cursor === undefined ? order === 'tab_id' : Boolean(after);
   if (byId) all.sort((a, b) => (a.id < b.id ? -1 : 1));
   const saved = savedTabs();
@@ -190,16 +195,28 @@ async function summariesTool({ tab_id: id, limit = 20, order = 'newest_first', c
   return { tab_id: id, summaries: page.entries.map(show), next_cursor: page.next, newer_cursor: page.newer, search_incomplete: page.limited };
 }
 
-async function callTool({ name, arguments: args = {} }) {
-  const tool = TOOLS.find((t) => t.name === name);
-  try {
-    check(args, tool.inputSchema, 'arguments');
-    const data = await (name === 'list_tabs' ? listTool(args) : summariesTool(args));
-    return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false };
-  } catch (err) {
-    const text = err instanceof BadInput ? err.message : `Could not read the summaries (${err.code ?? 'damaged file'}).`;
-    return { content: [{ type: 'text', text }], isError: true };
+// `control`: see makeControl() in mcp-control.js, or null.
+function toolbox(control, more) {
+  // There is one tab, so it need not be named.
+  const tools = !control ? TOOLS : [...more.CONTROL_TOOLS, ...TOOLS.map((tool) => (tool.name === 'get_summaries' ? { ...tool, inputSchema: { ...tool.inputSchema, required: [] } } : tool))];
+  async function call({ name, arguments: args = {} }) {
+    const tool = tools.find((t) => t.name === name);
+    try {
+      check(args, tool.inputSchema, 'arguments');
+      if (control && name === 'get_summaries') {
+        if (args.tab_id !== undefined && args.tab_id !== control.uid) throw new BadInput('Only the tab of this server can be read.');
+        args = { ...args, tab_id: control.uid };
+      }
+      const data = await (control?.tools[name] ? control.tools[name](args) : name === 'list_tabs' ? listTool(args, control?.uid) : summariesTool(args));
+      return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: ['nothing_sent', 'stopped', 'unknown'].includes(data.outcome) };
+    } catch (err) {
+      const text = err instanceof BadInput || (more && err instanceof more.NotThere) ? err.message
+        : control?.tools[name] ? 'The terminal could not be read. Call get_status before anything else.'
+        : `Could not read the summaries (${err.code ?? 'damaged file'}).`;
+      return { content: [{ type: 'text', text }], isError: true };
+    }
   }
+  return { tools, call };
 }
 
 class RpcError extends Error {
@@ -212,14 +229,17 @@ const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 
 // A connection's requests -> results. `legacy` is the version `initialize`
 // settled on; a request that names its own version does not depend on it.
-export function makeServer() {
+export function makeServer({ control = null, more = null } = {}) {
   let legacy = null;
+  const { tools, call } = toolbox(control, more);
+  const instructions = control ? more.CONTROL_INSTRUCTIONS : INSTRUCTIONS;
+  const SERVER = control ? { ...READER, title: 'dtmux tab control' } : READER;
 
   async function run(method, params) {
     if (method === 'initialize') {
       if (typeof params.protocolVersion !== 'string') throw new RpcError(-32602, 'protocolVersion is required');
       legacy = LEGACY.includes(params.protocolVersion) ? params.protocolVersion : LEGACY[0];
-      return { protocolVersion: legacy, capabilities: { tools: {} }, serverInfo: SERVER, instructions: INSTRUCTIONS };
+      return { protocolVersion: legacy, capabilities: { tools: {} }, serverInfo: SERVER, instructions };
     }
     const meta = isObject(params._meta) ? params._meta : {};
     const version = meta[`${META}protocolVersion`];
@@ -232,14 +252,14 @@ export function makeServer() {
     }
     const complete = (result, cache) =>
       modern ? { resultType: 'complete', ...result, ...(cache ? { ttlMs: 3600_000, cacheScope: 'public' } : {}), _meta: { [`${META}serverInfo`]: SERVER } } : result;
-    if (method === 'server/discover' && modern) return complete({ supportedVersions: [MODERN], capabilities: { tools: {} }, instructions: INSTRUCTIONS }, true);
+    if (method === 'server/discover' && modern) return complete({ supportedVersions: [MODERN], capabilities: { tools: {} }, instructions }, true);
     if (method === 'tools/list') {
       if (params.cursor !== undefined) throw new RpcError(-32602, 'Unknown cursor');
-      return complete({ tools: TOOLS }, true);
+      return complete({ tools }, true);
     }
     if (method === 'tools/call') {
-      if (!TOOLS.some((t) => t.name === params.name)) throw new RpcError(-32602, 'Unknown tool');
-      return complete(await callTool(params));
+      if (!tools.some((t) => t.name === params.name)) throw new RpcError(-32602, 'Unknown tool');
+      return complete(await call(params));
     }
     throw new RpcError(-32601, 'Method not found');
   }
@@ -259,19 +279,23 @@ export function makeServer() {
       return answer({ error: { code: err.code, message: err.message, ...(err.data ? { data: err.data } : {}) } });
     }
   }
-  return { handle, batches: () => legacy === '2025-03-26' };
+  return { handle, stop: (left) => control?.stop(left), batches: () => legacy === '2025-03-26' };
 }
 
 // One message per line in, one per line out, answered in order. Resolves when
 // the client has closed the input and everything is answered.
-export async function serveStdio({ input = process.stdin, output = process.stdout } = {}) {
-  const server = makeServer();
+// `control`: the ID of the one tab that can be typed into.
+export async function serveStdio({ input = process.stdin, output = process.stdout, control = null } = {}) {
+  const more = control && (await import('./mcp-control.js'));
+  const server = makeServer(more ? { control: more.makeControl(control), more } : {});
+  let running = null; // the request that is being answered
   const cancelled = new Set();
   const waiting = new Set(); // ids of requests not answered yet
   let work = Promise.resolve();
   let gone = false;
   output.on('error', () => {
     gone = true; // the client has left
+    server.stop(true);
     input.destroy();
   });
   const write = (msg) => {
@@ -283,7 +307,9 @@ export async function serveStdio({ input = process.stdin, output = process.stdou
   };
   const one = async (msg) => {
     if (gone || cancelled.delete(msg?.id)) return waiting.delete(msg?.id);
+    running = msg?.id;
     const reply = await server.handle(msg);
+    running = null;
     waiting.delete(msg?.id);
     if (reply && !cancelled.delete(msg?.id)) return reply;
   };
@@ -296,7 +322,9 @@ export async function serveStdio({ input = process.stdin, output = process.stdou
       return;
     }
     if (msg?.method === 'notifications/cancelled') {
-      if (waiting.has(msg.params?.requestId)) cancelled.add(msg.params.requestId);
+      const id = msg.params?.requestId;
+      if (waiting.has(id)) cancelled.add(id);
+      if (waiting.has(id) && running === id) server.stop();
       return;
     }
     for (const m of Array.isArray(msg) ? msg : [msg]) if (m?.id !== undefined && m?.id !== null) waiting.add(m.id);
@@ -334,5 +362,6 @@ export async function serveStdio({ input = process.stdin, output = process.stdou
     // The input broke off, as it does when the client is killed.
   }
   if (rest.trim() && !skipping) message(rest);
+  server.stop(true); // nobody is there to hear what a key did
   await work;
 }

@@ -603,6 +603,64 @@ The server is read-only and opens no network port. It cannot control a terminal
 and never returns recordings. Summaries describe terminal output, so a client
 that sends them to a hosted model shares that information.
 
+### Operate one tab over MCP
+
+An agent that you talk to can operate one tracked tab for you, also while you do
+not look at it. This is off until you add it to the agent's configuration.
+Right-click the tab and choose **Copy MCP control config**, then paste the result
+into the configuration of a client on this computer.
+
+```json
+{
+  "mcpServers": {
+    "dtmux-control": {
+      "command": "dtmux",
+      "args": ["mcp", "--control", "00000000-0000-4000-8000-000000000000"]
+    }
+  }
+}
+```
+
+Copying turns nothing on. The client can read and operate only this tab, and it
+needs no key. If dtmux runs with its own `DTMUX_TMUX_SOCKET`, `DTMUX_STATE_DIR` or
+`DTMUX_CONFIG`, the copied text has them in `env`, so keep them. To take the access
+away, remove the entry and restart the client.
+
+| Tool                  | What it does                                              |
+| --------------------- | --------------------------------------------------------- |
+| `get_status`          | Says in a sentence or two what the tab is doing, with the program, the open list and its highlighted row, and the last summary |
+| `get_summaries`       | Returns the stored history of this tab                    |
+| `read_screen`         | Returns the text on the screen, with secrets masked       |
+| `preview_instruction` | Works out what to type or press for plain words           |
+| `preview_input`       | Takes one exact line, or keys by name                     |
+| `execute_action`      | Does what a preview showed, once                          |
+| `cancel_action`       | Drops a preview                                           |
+
+`list_tabs` is there as well and lists only this tab. A conversation can go like
+this.
+
+1. You ask how it is going. The agent calls `get_status` and reads it out.
+2. You say "open the latest session". The agent calls `preview_instruction` and
+   tells you what would be pressed.
+3. You say yes. The agent calls `execute_action` with the ticket of that preview,
+   and tells you what changed on the screen and what the tab is doing now.
+
+Each input needs its own preview and approval. Enter can only be the last key of an
+action, so what comes after it is previewed anew.
+
+A preview changes nothing in the terminal. Its ticket works once, for five
+minutes, and only in the same connection. The checks are those of the
+[instruction field](#lists-questions-and-keys), except that the tab need not be in
+front. The tab is not selected and your browser keeps its connection. The tab has
+to be open, tracked, on this computer and a single terminal. When the client
+leaves, dtmux presses no more keys.
+
+The agent is told to ask you before each action, but dtmux cannot check that it
+did. Use a client that you trust, and let it ask before it calls
+`execute_action`. What the agent reads goes to the model that it uses. Titles of
+saved sessions are left out, except the one that your instruction means or those
+it could mean. dtmux can miss a secret on the screen.
+
 ### Local model
 
 Summaries work without a model by using fixed rules. For better ones, install
@@ -879,6 +937,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/tracker.js`        | starts and follows recordings and tells the watcher  |
 | `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
 | `server/mcp.js`            | `dtmux mcp`, stored summaries for an MCP client      |
+| `server/mcp-control.js`    | `dtmux mcp --control`, one tab to read and operate   |
 | `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
 | `server/cast-reader.js`    | reads those files while they are written             |
 | `server/remote-recorder.py` | records a tracked remote tab, on its machine         |

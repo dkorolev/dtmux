@@ -16,7 +16,9 @@ const KEYS = new Map(Object.entries({
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, [`F${i + 1}`, `F${i + 1}`]])),
   ...Object.fromEntries([...'abcdefghijklmnopqrstuvwxyz\\]'].map((c) => [`ctrl+${c}`, [`C-${c}`, `Ctrl+${c.toUpperCase()}`]])),
 }));
-const ALIASES = { return: 'enter', escape: 'esc', spacebar: 'space', del: 'delete', pgup: 'pageup', pgdn: 'pagedown', pgdown: 'pagedown', 'page up': 'pageup', 'page down': 'pagedown', backtab: 'shift+tab' };
+const ALIASES = { return: 'enter', escape: 'esc', spacebar: 'space', del: 'delete', pgup: 'pageup', pgdn: 'pagedown', pgdown: 'pagedown', 'page up': 'pageup', 'page down': 'pagedown', backtab: 'shift+tab',
+  // The same bytes, so what is known of those keys goes for these.
+  'ctrl+m': 'enter', 'ctrl+i': 'tab' };
 export const KEY_NAMES = [...KEYS.keys()].filter((k) => !k.startsWith('ctrl+')).concat('ctrl+a to ctrl+z').join(', ');
 const MAX_STEPS = 12;
 const MAX_PRESSES = 60;
@@ -54,6 +56,18 @@ export function validSteps(steps) {
 }
 export const tmuxKey = (key) => (KEYS.has(key) ? { key: KEYS.get(key)[0] } : { char: key });
 export const showSteps = (steps) => steps.map((s) => (s.text ? `Type “${s.text}”` : `${KEYS.get(s.key)?.[1] ?? s.key}${s.count > 1 ? ` × ${s.count}` : ''}`));
+// The same for the ear: "Up 3 times", "Control C".
+const SAID = { esc: 'Escape', 'shift+tab': 'Shift Tab' };
+const sayKey = (key) => SAID[key] ?? (/^(?:up|down|left|right)$/.test(key) ? KEYS.get(key)[0] : /^ctrl\+./.test(key) ? `Control ${key.slice(5).toUpperCase()}` : KEYS.get(key)?.[1] ?? key);
+export const saySteps = (steps) => steps.map((s) => (s.text ? `type “${s.text}”` : `${sayKey(s.key)}${s.count > 1 ? ` ${s.count} times` : ''}`));
+
+// Does it go on after an Enter? What is there by then nobody has seen, so for
+// one who approves what they hear that is the next action, and not this one.
+export const goesOn = (steps) => {
+  const presses = steps.flatMap((s) => (s.text ? [s] : Array(s.count).fill(s)));
+  const enter = presses.findIndex((s) => s.key === 'enter' || s.key === 'ctrl+j');
+  return enter >= 0 && enter < presses.length - 1;
+};
 
 const COUNTS = { once: 1, twice: 2, thrice: 3, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 const countOf = (word) => (word === undefined ? 1 : COUNTS[word] ?? Number(word));
@@ -112,7 +126,10 @@ function itemAsked(instruction, menu) {
   const { items } = menu;
   const session = menu.kind === 'session';
   const quotes = [...said.matchAll(/["“']([^"“”']{2,})["”']/g)].map((q) => q[1].toLowerCase());
-  const has = (item, term) => `${item.label} ${item.detail}`.toLowerCase().includes(term);
+  // "no" is an answer, and not a part of "notes" or "now". A number is a whole one.
+  const has = (item, term) => (/^(?:yes|no)$/.test(term) && !session ? new RegExp(`^${term}(?![\\p{L}\\d])`, 'iu').test(item.label)
+    : /^\d+$/.test(term) ? words(`${item.label} ${item.detail}`).some((w) => w.split(/[._/-]/).includes(term))
+    : `${item.label} ${item.detail}`.toLowerCase().includes(term));
   const exact = items.findIndex((item) => item.label.toLowerCase() === (quotes[0] ?? said.toLowerCase()));
   if (exact >= 0 && items.filter((item) => item.label.toLowerCase() === items[exact].label.toLowerCase()).length === 1) return { index: exact };
   if (HARD.test(said.replace(/["“'][^"“”']*["”']/g, ''))) return null;
@@ -127,6 +144,14 @@ function itemAsked(instruction, menu) {
   const top = take('top');
   const bottom = take('bottom', 'last');
   const current = take('current', 'highlighted', 'selected');
+  // "The phase 1 session" is about its title, "the 1st" and "session 1" are not.
+  const counts = rest.filter((w) => /^\d{1,3}$/.test(w));
+  const others = [...quotes, ...rest.filter((w) => !ORDINALS.includes(w) && !/^\d{1,3}(?:st|nd|rd|th)?$/.test(w))];
+  if (counts.length && others.length) {
+    const all = [...others, ...counts];
+    const fits = items.flatMap((item, i) => (all.every((term) => has(item, term)) || (counts.length === 1 && item.number === Number(counts[0]) && others.every((term) => has(item, term))) ? [i] : []));
+    return fits.length === 1 ? { index: fits[0] } : fits.length ? { ask: `Which one: ${fits.slice(0, 4).map((i) => `“${items[i].label}”`).join(', ')}?` } : null;
+  }
   const nth = rest.map((w) => ORDINALS.indexOf(w) + 1 || Number(/^(\d{1,3})(?:st|nd|rd|th)?$/.exec(w)?.[1] ?? 0)).filter(Boolean);
   rest = rest.filter((w) => !ORDINALS.includes(w) && !/^\d{1,3}(?:st|nd|rd|th)?$/.test(w));
   if (nth.length > 1 || [newest, oldest, top, bottom, current].filter(Boolean).length > 1) return null;
@@ -197,9 +222,9 @@ function itemPlan(menu, { index, place, note }, commit) {
         target?.number && `option ${target.number}`,
         target?.age?.text, note,
         first !== null && menu.kind === 'session' && `row ${target ? first + index : place}${menu.total ? ` of ${menu.total}` : ''}`,
-        by && `now on “${items[at].label}”`,
         !target && 'it is chosen after another look',
       ].filter(Boolean).join(' · '),
+      from: by ? items[at].label : null,
       question: menu.question,
     },
   };
@@ -225,7 +250,7 @@ function keysPlan(steps, rows, menu, title = '') {
 }
 
 // A field for a password, a key or a code. Nothing is typed in there.
-const SECRET = /(?:pass(?:word|phrase|code)|\bpin\b|\botp\b|one[- ]time|verification code|security code|2fa|two-factor|\bsecret\b|api[- ]?key|access token|credentials?|paste (?:the |your )?code)[^:?>]{0,60}[:?>]?\s*[•*●]*\s*$/i;
+const SECRET = /(?:pass(?:word|phrase|code)|\btoken\b|\b(?:recovery|private|encryption|licen[cs]e) key\b|\b(?:enter|type|input|paste|digit)\b[^:?>]{0,40}\bcode(?=\s*(?:[:?>(]|$|from|sent|shown|here|below|that|we\b))|\bpin\b|\botp\b|one[- ]time|verification code|security code|2fa|two-factor|\bsecret\b|api[- ]?key|access token|credentials?|paste (?:the |your )?code)[^:?>]{0,60}[:?>]?\s*[•*●]*\s*$/i;
 export function asksSecret({ rows, y }) {
   const at = Math.min(Number(y), rows.length - 1);
   if (at < 0) return false;
