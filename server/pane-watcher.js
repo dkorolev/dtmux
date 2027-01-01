@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { AlertScanner } from './pane-alerts.js';
 import { agentOf } from './pane-info.js';
 import { agentMeta, chooseEvidence, compose, evidenceOf, isCrowded, isStatusLine, pickByRules, splitPanel, withMeta, workOf } from './agent-report.js';
+import { SUSPENDED, exitText, hintBefore, isGenuine, startsAgent, typedIn, withoutIds } from './agent-exit.js';
 import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
 
 const SHELL = /^-?(?:ba|da|fi|k|c|tc|z)?sh$/i;
@@ -34,11 +35,13 @@ const SPINNER = /^✻ [^\s.…]+…/;
 const REPL = /^(?:>>>|In \[\d+\]:|[\w.-]*[=#]?>)$/;
 const TOOL = /^[⏺•] (?:[\w.:-]+ ?\(|Ran |Explored$|Exploring\b|Read \d|Waited |Edited .*\(\+\d+ -\d+\))/;
 
+const allLines = (text) => stripVTControlCharacters(text.slice(-8192))
+  .split(/[\r\n]+/)
+  .map((line) => line.trim().replace(/\s+/g, ' '))
+  .filter((line) => line && !/^[-─━═│]+$/.test(line));
+
 function screenLines(text, agent) {
-  const lines = stripVTControlCharacters(text.slice(-8192))
-    .split(/[\r\n]+/)
-    .map((line) => line.trim().replace(/\s+/g, ' '))
-    .filter((line) => line && !/^[-─━═│]+$/.test(line));
+  const lines = withoutIds(allLines(text));
   if (!agent) {
     // A prior command's errors and prompts can still be on the screen.
     const prompt = lines.at(-1);
@@ -172,29 +175,107 @@ function markers(tab, events) {
   }
 }
 
+// The screen without a command that is still being typed: that is no news.
+// `prompt`: the one that was seen empty, as some are not known by their looks.
+function withoutTyped(text, prompt) {
+  const all = allLines(text);
+  if (prompt && all.at(-1)?.startsWith(prompt + ' ')) return [...all.slice(0, -1), prompt].join('\n');
+  const typed = PROMPT.test(all.at(-1)) ? null : typedIn(all);
+  if (typed?.at !== all.length - 1) return text;
+  return [...all.slice(0, -1), all.at(-1).slice(0, -typed.command.length).trim()].join('\n');
+}
+
+// What the shell under a coding agent shows once that is gone. An agent can
+// leave between two looks, with a command run after it, so this goes by the
+// agent seen before and by the hint that it left. `tab.was`: the agent seen
+// last, until a shell is. `tab.left`: how it left, until a command has run.
+// -> { exit, before, typed, output, hint }
+//   exit    leaving is the last thing that happened
+//   before  it happened, and a command has run since: told once
+function afterAgent(tab, text, shell) {
+  const all = allLines(text);
+  const prompt = PROMPT.test(all.at(-1)) ? all.at(-1) : '';
+  let body = all;
+  while (prompt && body.at(-1) === prompt) body = body.slice(0, -1); // Enter on an empty line
+  const typed = typedIn(body, prompt);
+  const genuine = (hint) => (hint && (tab.was || isGenuine(hint, body, prompt)) ? hint : null);
+  const shown = shell || tab.was ? hintBefore(body) : null;
+  const last = genuine(shown);
+  const between = typed && !startsAgent(typed.command) && !last ? genuine(hintBefore(body, typed.at)) : null;
+  const hint = last ?? between;
+  let news = false;
+  if (last || (shell && tab.was)) {
+    if (!last && body.slice(-3).some((line) => SUSPENDED.test(line))) {
+      const agent = tab.was;
+      tab.was = null;
+      return { suspended: agent };
+    }
+    news = !tab.left || Boolean(tab.was);
+    tab.left = { agent: hint?.agent ?? tab.was, resume: Boolean(hint), disconnected: hint?.disconnected };
+    tab.was = null;
+  } else if (between && shell && prompt && !tab.left && between.command !== tab.heard) {
+    news = true;
+    tab.left = { agent: between.agent, resume: true, disconnected: between.disconnected };
+  }
+  if (hint) tab.heard = hint.command; // in memory only
+  const ran = shell && prompt && typed && !last && !(tab.left && startsAgent(typed.command));
+  const left = tab.left;
+  if (ran) tab.left = null;
+  return {
+    exit: left && !ran ? left : null,
+    before: left && ran && news ? exitText(left) : null,
+    typed: ran ? typedIn(withoutIds(body), prompt).command : null,
+    output: ran ? withoutIds(body).slice(typed.at + 1).filter((line) => /[\p{L}\d]/u.test(line)) : [],
+    hint: shown,
+  };
+}
+
+// "Ran echo 123. Output was 123.", with the results that matter.
+// The dot at the end of "git add .", "ls .." or "go test ./..." is a part of it.
+const withoutDot = (s) => (/(?:^|[\s/])\.{1,3}$/.test(s.trim()) ? s.trim() : s.replace(/[.\s]+$/, ''));
+const ranWhat = (typed) => `Ran ${withoutDot(concise(typed, 60))}.`;
+function ranText(typed, output) {
+  const said = output.length > 1 && anchorOf(output)?.quote;
+  const last = output.length && withoutDot(clean(output.at(-1)));
+  return concise(`${ranWhat(typed)}${said ? ` ${said}` : last ? ` ${output.length > 1 ? 'Last output:' : 'Output was'} ${last}.` : ''}`);
+}
+
 function observe(tab, frame) {
   const command = frame.command || tab.pane.command || '';
   const agent = agentOf(command);
+  if (SHELL.test(command) && !tab.pane.dead && !tab.running && tab.sample && (tab.sample.rules.state === 'idle' || !SHELL.test(tab.sample.command)))
+    frame = { ...frame, text: withoutTyped(frame.text, tab.prompt) };
+  if (agent) Object.assign(tab, { was: agent, left: null });
   // tmux can see the new foreground program a frame before it paints.
   // The screen still ends in its launch command and belongs to the shell.
   if (agent && !tab.pane.dead && AGENT_LAUNCH.test(frame.text.slice(-1024).trimEnd())) {
     return { command, text: '', rules: { state: 'starting', summary: agent + ' is starting.' }, version: tab.version, needsModel: false, report: { agent, ...agentMeta(frame.text) } };
   }
-  const { lines, asked, composer, answer = [], units = [] } = screenLines(agent ? splitPanel(frame.text).rest : frame.text, agent);
+  let { lines, asked, composer, answer = [], units = [] } = screenLines(agent ? splitPanel(frame.text).rest : frame.text, agent);
   const meta = agent && !tab.pane.dead ? { agent, ...agentMeta(frame.text) } : null;
   const shell = SHELL.test(command);
   const program = /^[a-z][a-z0-9.+-]{0,25}$/i.test(command) ? command : 'The program';
   const name = agent || (shell ? 'The command' : program);
+  const after = agent || tab.pane.dead ? {} : afterAgent(tab, frame.text, shell);
+  const ends = (PROMPT.test(lines.at(-1)) ? lines.slice(0, -1) : lines).slice(-2).join('\n');
+  // Not for a model, or for a summary, whoever printed it.
+  if (after.hint) lines = lines.filter((line) => !withoutIds(allLines(frame.text)).slice(after.hint.start, after.hint.start + 5).includes(line) || PROMPT.test(line));
   const text = lines.join('\n').slice(-4096);
   // A prompt plugin (e.g. git) may briefly be in the foreground after
   // /quit. Only recognize a resume hint at the very end of the output.
-  const output = PROMPT.test(lines.at(-1)) ? lines.slice(0, -1) : lines;
-  const resumable = RESUMABLE.test(output.slice(-2).join('\n'));
+  const resumable = Boolean(after.exit?.disconnected) || RESUMABLE.test(ends);
   let proof = tab.notice || evidence(lines, resumable ? 'Codex' : name, agent || resumable);
   if (resumable && !tab.pane.dead && !tab.exit && proof?.state !== 'logged-out' && !AUTH_EVIDENCE.test(text)) {
     const rules = { state: 'idle', summary: 'Codex disconnected. You can resume this session.' };
-    return { command, text, rules, version: tab.version, needsModel: false };
+    return { command, text, rules, version: tab.version, needsModel: false, event: true };
   }
+  // The shell is there again, whatever the agent left on the screen. That it
+  // failed, or that you are signed out, says more.
+  if (after.exit && proof?.state !== 'logged-out') {
+    const rules = tab.exit ? { state: 'error', summary: `${after.exit.agent} exited with exit code ${tab.exit}.` } : { state: 'idle', summary: exitText(after.exit) };
+    return { command, text: '', rules, certain: true, version: tab.version, needsModel: false, event: true };
+  }
+  if (after.suspended) return { command, text: '', rules: { state: 'idle', summary: `${after.suspended} is suspended.` }, certain: true, version: tab.version, needsModel: false, event: true };
   // A turn or a command that ended leaves the tab ready for the next.
   const over = proof?.over;
   if (over || (agent && asked)) proof = undefined; // a new request overtakes what is above it
@@ -219,6 +300,7 @@ function observe(tab, frame) {
   } else if (shell && tab.running && tab.sample?.text === text && tab.version !== tab.sample.version && !tab.notice)
     proof = { state: 'working', summary: name + ' is running.' };
   const atPrompt = shell && !tab.running && (!lines.length || PROMPT.test(lines.at(-1)));
+  if (atPrompt && lines.length) tab.prompt = lines.at(-1);
   const fresh = atPrompt && lines.slice(0, -1).every((line) => /^Last login:/i.test(line));
   // Without OSC marks, seeing the same prompt again tells us a command
   // ended, even when its last output was a progress bar or question.
@@ -228,8 +310,10 @@ function observe(tab, frame) {
   if (atPrompt) fallback = { state: 'idle', summary: over ? 'Last command: ' + over : 'The shell is ready.' };
   else if (REPL.test(lines.at(-1))) fallback = { state: 'idle', summary: name + ' is ready.' };
   const { quoted, ...rules } = proof ?? fallback;
-  let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out';
-  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel };
+  const ran = atPrompt && after.typed && !tab.exit && ['idle', 'error'].includes(rules.state);
+  if (ran) rules.summary = ranText(after.typed, after.output);
+  let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out' && !(ran && rules.state === 'idle' && after.output.length <= 1);
+  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel, ran: Boolean(ran), event: Boolean(ran && !needsModel), before: after.before };
   if (!meta || rules.state === 'logged-out') return sample;
   // An agent's own words say more than that it works, and stay as they are.
   sample.units = units;
@@ -289,7 +373,7 @@ export function sourceText(text) {
 const TYPED = /^(?:.{0,100}?[$%#❯➜»λ]|>>>) (\S.*)$/;
 function wording(sample) {
   const { rules, agent } = sample;
-  if (!sample.needsModel || agent || rules.state === 'waiting') return rules.summary;
+  if (!sample.needsModel || sample.ran || agent || rules.state === 'waiting') return rules.summary;
   const lines = sample.text.split('\n');
   const typed = TYPED.exec(lines[0])?.[1];
   const said = lines.slice(typed ? 1 : 0).filter((line) => !PROMPT.test(line) && /[\p{L}\d]/u.test(line)).at(-1);
@@ -323,6 +407,9 @@ const PROGRESS = /\b\d+ ?(?:\/|of|out of) ?\d+\b|\b\d{1,3}%/;
 const RESULT = /\b(?:passed|failed|finished|completed|succeeded|deployed|published|(?:is|are) (?:ready|done|complete|live))\b/i;
 const COUNT = /\b(\d[\d,]*) (?:[\p{L}-]+ )?(?:passed|failed|failures?|errors?|tests?|passing|failing)\b(?: (?:passed|failed))?/giu;
 const countsIn = (s) => [...s.matchAll(COUNT)].map((m) => m[1]).filter((n) => n !== '0');
+
+// Of a command that ran, this says nothing.
+const NOTHING = /\b(?:shell|terminal|prompt) is (?:ready|idle|active|waiting)|\bready for (?:the |a |your )?(?:next|new|input|command)|^(?:the )?(?:last )?command (?:is active|finished|completed|succeeded)\b.{0,20}$/i;
 
 // The lines that came since `before`, an earlier look at the same screen.
 // Without one, the newest.
@@ -372,6 +459,8 @@ export function choosePast(moments, max = MAX_PAST) {
     if (m.dead) sample.needsModel = false;
     else if (!sample.text && sample.rules.state !== 'idle') continue;
     const { state } = sample.rules;
+    // It left, and a command has run since: two things in one look.
+    if (sample.before) seen.push({ seq: m.seq, at: m.at, state: 'idle', summary: sample.before, sample: { command: '', text: '', rules: { state: 'idle', summary: sample.before }, needsModel: false } });
     const entry = { seq: m.seq, at: m.at, report: sample.report, sample, state: state === 'starting' ? 'working' : state, summary: wording(sample) };
     if (m.dead && m.text) {
       const last = wording({ ...observe({ version: 0, pane: { command: m.command } }, m), needsModel: true });
@@ -407,7 +496,7 @@ export function choosePast(moments, max = MAX_PAST) {
 }
 
 // Is there anything new to say? A status line, a timer or a spinner is not.
-const matter = (sample) => (sample.units?.length ? JSON.stringify([sample.rules.summary, sample.units]) : sample.text);
+const matter = (sample) => (sample.units?.length ? JSON.stringify([sample.rules.summary, sample.units]) : `${sample.event ? sample.rules.summary : ''}\n${sample.text}`);
 
 // The agent's report, its lines chosen by the model.
 async function reportOf(sample, options) {
@@ -462,7 +551,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
 
   function publishRules(tab) {
     const { rules, needsModel, report } = tab.sample;
-    if (!needsModel || !tab.failure) return publish(tab, { ...rules, report, model: 'rules' });
+    if (!needsModel || !tab.failure) return publish(tab, { ...rules, report, model: 'rules', ...(tab.sample.event || (tab.sample.ran && model === 'off') ? { event: true } : {}) });
     publish(tab, { ...rules, report, model: 'rules', error: modelProblem(tab.failure, model, port), retryAt: Number.isFinite(tab.inferAt) ? tab.inferAt : undefined });
   }
 
@@ -486,9 +575,10 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
         if (tab.last && sample.meta) publish(tab, { ...tab.last, report: withMeta(tab.last.report, sample.meta) });
         return;
       }
+      if (sample.before) publish(tab, { state: 'idle', summary: sample.before, model: 'rules', event: true }, sample);
       tab.sample = sample;
       if (isBadAnswer(tab.failure) && prev?.text !== sample.text) tab.inferAt = Math.min(tab.inferAt, tab.triedAt + FRESH_MS);
-      if (!same || !sample.needsModel || tab.last?.model === 'rules' || (sample.units?.length && PROGRESS.test(sample.rules.summary)) || (sample.certain && tab.last.state !== sample.rules.state)) publishRules(tab);
+      if (!same || !sample.needsModel || tab.last?.model === 'rules' || (sample.units?.length && PROGRESS.test(sample.rules.summary)) || sample.ran || (sample.certain && tab.last.state !== sample.rules.state)) publishRules(tab);
       if (model !== 'off' && sample.needsModel) queued.add(tab);
       else queued.delete(tab);
     } catch {
@@ -532,7 +622,9 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       // Lines of a turn that is over are not about the one that runs.
       if (quotes && usable && sample !== tab.sample && !sample.units.some((s) => tab.sample.units?.includes(s))) return;
       if (quotes && usable && PROGRESS.test(tab.sample.rules.summary)) result.summary = tab.sample.rules.summary;
-      if (usable && (quotes || consistent(sample, result))) publish(tab, { ...result, report: result.report ? withMeta(result.report, tab.sample.meta) : tab.sample.report, model }, sample);
+      // Of a command that ran, the rules say more than that the shell is ready.
+      const nothing = sample.ran && ['working', 'idle'].includes(result.state) && NOTHING.test(result.summary);
+      if (usable && !nothing && (quotes || consistent(sample, result))) publish(tab, { ...result, report: result.report ? withMeta(result.report, tab.sample.meta) : tab.sample.report, model }, sample);
       else if (usable) publishRules(tab);
       else if (tab.last?.error) publish(tab, { ...tab.last, error: undefined, retryAt: undefined });
     } catch (err) {

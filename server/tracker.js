@@ -54,6 +54,7 @@ const WAKE_TICKS = 5; // looks after a wake, should the tab not be listed yet
 const MAX_FRESH = 200; // moments seen live and not settled yet
 const MAX_WAITING = 5000; // moments of one recording waiting to be told
 const MAX_BATCHES = 32; // recordings with such
+const LEFT = /^[\w. ]+ (?:exited|disconnected)\./;
 const RECENT = 8; // summaries a new one is compared with
 const SETTLE_MS = 10_000; // by then a live screen was looked at and summed up
 const NOTED_MS = 3000; // a moment is noted at most so long after it was seen live
@@ -209,11 +210,12 @@ export async function capture(paneId, { lines = 0 } = {}) {
 // The rules answer at once, count along ("3/14"), and the model words the same
 // moment better a little later. So whatever follows what the rules said, in
 // the same state and soon, takes its place. What a model said stays, once.
-// `moment`: one of several that were picked for being different.
+// `moment`: one of several that were picked for being different. `event`: a
+// thing that happened, such as an agent that left, and not a look at a screen.
 const REFINE_MS = 60_000;
 export function addToHistory(history, entry) {
   const last = history.at(-1);
-  const refines = last && !last.moment && !entry.moment && last.model === 'rules' && last.state === entry.state && entry.at - last.at < REFINE_MS;
+  const refines = last && !last.moment && !entry.moment && !last.event && !entry.event && last.model === 'rules' && last.state === entry.state && entry.at - last.at < REFINE_MS;
   const kept = refines ? history.slice(0, -1) : history;
   const before = kept.at(-1);
   if (before && before.state === entry.state && before.summary === entry.summary && JSON.stringify(before.report) === JSON.stringify(entry.report)) return kept;
@@ -230,9 +232,9 @@ const screenOf = (rec, { command, text }) => hashOf(rec, command, text);
 // And what it was told from, to know it again once the prompt is back.
 const sourceOf = (rec, { text }) => hashOf(rec, sourceText(text));
 // A stored summary as the page gets it.
-function forPage({ at, state, summary, model, moment, rec, report }) {
+function forPage({ at, state, summary, model, moment, rec, report, event }) {
   const work = workOf(cleanReport(report));
-  return { at, state, summary: clip(summary), model, ...(rec ? { rec } : {}), ...(moment ? { moment } : {}), ...(work ? { report: work } : {}) };
+  return { at, state, summary: clip(summary), model, ...(rec ? { rec } : {}), ...(moment ? { moment } : {}), ...(event ? { event: true } : {}), ...(work ? { report: work } : {}) };
 }
 
 // The page's history of one tab, oldest first. All of it is in the store.
@@ -375,16 +377,23 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
   const endsOf = (t) => (t.ends ??= new Set(readTail(RECORDINGS_DIR, t.uid, 1000).filter((e) => e.state === 'ended').map((e) => e.rec)));
 
   // Into the tab's history, unless it is what the history ends with.
-  function keep(t, entry) {
+  // `again`: it came out the same once more, which is news of its own.
+  function keep(t, entry, again = false) {
     if (remotes.has(t.uid) && entry.rec) {
       if (entry.state === 'ended' && endsOf(t).has(entry.rec)) return;
       endBefore(t, entry.rec);
       if (entry.state === 'ended') endsOf(t).add(entry.rec);
     }
     const work = (e) => JSON.stringify(workOf(e?.report));
-    if (!entry.summary || (['state', 'summary', 'model', 'rec'].every((k) => entry[k] === t.stored?.[k]) && work(entry) === work(t.stored))) return;
+    if (!entry.summary || (!again && ['state', 'summary', 'model', 'rec'].every((k) => entry[k] === t.stored?.[k]) && work(entry) === work(t.stored))) return;
     // An agent's screen can go back and forth between two wordings of a thing.
     if (entry.report && isRepeat(t.recent, entry)) return;
+    // After a restart the screen can still show that an agent left. It is news
+    // only if one was seen since that was written.
+    if (entry.event && LEFT.test(entry.summary)) {
+      const before = t.recent.findLastIndex((e) => e.rec === entry.rec && e.summary === entry.summary);
+      if (before >= 0 && !t.recent.slice(before + 1).some((e) => e.report?.agent)) return;
+    }
     t.recent = [...t.recent, entry].slice(-RECENT);
     t.stored = entry;
     store.append(t.uid, entry);
@@ -400,12 +409,12 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     const report = cleanReport(update.report);
     const at = Number.isFinite(update.updatedAt) ? update.updatedAt : Date.now();
     const model = update.model ? short(update.model, 60) : null;
-    const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1], ...(report ? { report } : {}), ...(update.source ? { source: update.source } : {}) };
+    const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1], ...(update.event ? { event: true } : {}), ...(report ? { report } : {}), ...(update.source ? { source: update.source } : {}) };
     // What came before is told first, although it is known later.
     const r = remotes.get(t.uid);
     const told = Boolean(r && !r.catching && isTold(r, entry));
     if (r?.catching) r.held = [...r.held, entry].slice(-20);
-    else if (!told) keep(t, entry);
+    else if (!told) keep(t, entry, Boolean(r && t.stored?.rec === entry.rec && Number.isFinite(t.stored.seen) && r.frame?.output > t.stored.seen));
     // Only what the status line shows may have changed: the summary is as old.
     const same = t.state === update.state && t.summary === summary && t.model === model && JSON.stringify(workOf(t.report)) === JSON.stringify(workOf(report));
     Object.assign(t, told ? current(r.told) : { state: update.state, summary, report, updatedAt: same ? (t.updatedAt ?? at) : at, model }, { error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
@@ -565,7 +574,12 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     if (!tab()) return null;
     const live = readTail(RECORDINGS_DIR, uid, 1000).filter((e) => e.rec === rec && !e.moment && !isGap(e));
     const sources = new Map(moments.map((m) => [m.seq, sourceOf(rec, m)]));
-    const skip = (entry) => live.some((e) => e.at >= entry.at - NOTED_MS && e.state === entry.state && (e.state === 'working' || e.source === sources.get(entry.seq)) && [entry.summary, entry.sample.rules.summary].includes(e.summary));
+    const skip = (entry) => live.some((e) => {
+      if (e.at < entry.at - NOTED_MS || e.state !== entry.state) return false;
+      // The same screen, in whatever words it was told then.
+      if (e.source && e.state !== 'working') return e.source === sources.get(entry.seq);
+      return [entry.summary, entry.sample.rules.summary].includes(e.summary);
+    });
     const before = tab().stored;
     if (lost) put({ at: moments[0]?.at ?? Date.now(), state: 'unavailable', summary: GAP, model: 'rules' });
     // What was so before the gap and still is, is not news after it.

@@ -331,7 +331,8 @@ test('contradictory model text cannot invent success, progress or authentication
     pane('last', 'npm', 'Building dashboard'),
   ]);
   await until(() => updates.at(-1)?.model === 'small');
-  assert.equal(calls.length, 8);
+  // A short result and an agent that left need no model.
+  assert.equal(calls.length, 6);
   assert.match(updates.find((u) => u.key === 'closed').summary, /resume/);
   assert.equal(updates.find((u) => u.key === 'disconnected').state, 'idle');
   assert.deepEqual(updates.filter((u) => u.model === 'small').map((u) => u.key), ['last']);
@@ -455,7 +456,7 @@ test('a shell is idle once its command is over, a server is not, and a closed sh
   const rules = watch(t);
   rules.watcher.sync([pane('ok', 'zsh', '% npm test\n17 tests passed\n%'), pane('repl', 'python3', '>>> 1+1\n2\n>>>'), pane('watching', 'node', '17 tests passed\nWatching for changes')]);
   await setImmediate();
-  assert.deepEqual(rules.updates.map((u) => [u.state, u.summary]), [['idle', 'Last command: 17 tests passed'], ['idle', 'python3 is ready.'], ['working', 'node is active.']]);
+  assert.deepEqual(rules.updates.map((u) => [u.state, u.summary]), [['idle', 'Ran npm test. Output was 17 tests passed.'], ['idle', 'python3 is ready.'], ['working', 'node is active.']]);
 });
 
 test('useless answers are retried for good, asked differently, ever less often, until one is good', async (t) => {
