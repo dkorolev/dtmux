@@ -441,15 +441,16 @@ there, no time is shown.
 
 The time of a step is a button. Point at a step to watch it. After a moment dtmux
 plays that part of the recording beside it, from a second before the step to its
-end, and shortens silences to a second. It never types anything into the tab, and
-it goes away when you do.
+end, and shortens silences to a second. It shows the whole screen at once, so you
+see where things happen. It never types anything into the tab, and it goes away
+when you do.
 
-Click the time or the replay to keep it open. On a touch screen tap the time, and
-with the keyboard press Enter on it. Then you can pause, change the speed and seek.
-A two-finger swipe to the right goes forward and one to the left goes back. Swiping
-up and down scrolls a screen that is too large to be shown whole, and seeks in one
-that is not. **Whole screen** fits all of it in. Close it with Escape, with ✕ or
-with a click elsewhere.
+Click the time or the replay to open it over the page, as large as fits. On a
+touch screen tap the time, and with the keyboard press Enter on it. Then you can
+pause, change the speed and seek. A two-finger swipe to the right goes forward and
+one to the left goes back. **Readable** makes the text larger and follows the
+part of the screen where the program writes, and **Whole screen** goes back. Close
+it with Escape, with ✕ or with a click elsewhere.
 
 A replay shows only what is in the recording. When its start is not kept any more
 or a part is missing, it says so. For a very long step only the last part is

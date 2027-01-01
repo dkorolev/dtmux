@@ -225,6 +225,9 @@ test('a small screen is shown whole and a huge one so that it can be read', () =
   assert.ok(small.w < 640 && small.h <= 380);
   assert.deepEqual(sizeReplay({ columns: 433, rows: 92 }, room), { font: 9, w: 720, h: 380 });
   assert.ok(sizeReplay({ columns: 433, rows: 92 }, room, true).font < 3);
+  // Over the page the text may be larger, whichever way it is shown.
+  assert.equal(sizeReplay({ columns: 80, rows: 24 }, { w: 1600, h: 900 }, true, 22).font, 22);
+  assert.ok(sizeReplay({ columns: 80, rows: 24 }, { w: 800, h: 900 }, true, 22).font < 17);
 });
 
 test('the summary has a clock, a time for each step, and no folder button', () => {
@@ -277,4 +280,29 @@ test('a pinned replay does not outlive its tab, its step or another view', async
     end();
     assert.deepEqual([box(), replay.holds(), players.at(-1).disposed, listeners()], [undefined, false, true, 0]);
   }
+});
+
+test('a replay shows the whole screen, and a tap opens it over the page with larger text', async () => {
+  const { rows, over, box, answer, players } = setup();
+  const font = () => parseFloat(box().style['--step-font']);
+  const button = (text) => box().all((e) => e.tag === 'button' && e.textContent === text)[0];
+  over(rows[0]);
+  wait(500);
+  await answer();
+  const [small, width] = [font(), parseFloat(box().style.width)];
+  const { columns, rows: lines } = players[0].getState().dimensions;
+  assert.ok(small * 0.605 * columns <= width && small * 1.25 * lines <= parseFloat(players[0].screen.style.height) + 1, 'all of it fits');
+  assert.ok(button('Readable'), 'the other way to see it is offered');
+  // Opened: as large as the page has room for.
+  box().fire('pointerdown');
+  assert.ok(box().classList.contains('pinned'));
+  assert.ok(font() > small && parseFloat(box().style.width) > width);
+  assert.ok(parseFloat(box().style.left) + parseFloat(box().style.width) <= window.innerWidth);
+  // Readable: text of a size to read, and less of the screen.
+  const open = font();
+  button('Readable').fire('click');
+  assert.ok(font() >= 9 && font() > open);
+  assert.ok(button('Whole screen'));
+  button('Whole screen').fire('click');
+  assert.equal(font(), open);
 });
