@@ -534,15 +534,42 @@ tab is open, less often each time. It waits at most a minute when Ollama is
 unavailable and at most five minutes when the model's answers are unusable.
 
 dtmux uses an Ollama service that is already running and leaves it alone. If
-none is running, dtmux starts the installed Ollama on demand for a tracked tab,
-and stops it when it is no longer needed.
+none is running, dtmux starts the installed Ollama on demand for a tracked tab
+or a draft preview, and stops it when it is no longer needed.
 
 Set these variables when you start dtmux to change the defaults.
 
 | Variable              | Effect                                                    |
 | --------------------- | --------------------------------------------------------- |
 | `DTMUX_SUMMARY_MODEL` | Installed model for summaries, or `off` to use only rules |
+| `DTMUX_CONTROL_MODEL` | Installed model for drafting input                        |
 | `DTMUX_OLLAMA_PORT`   | Port on 127.0.0.1 of a running Ollama. dtmux then never starts one |
+
+## Ask a model to draft input
+
+A local model can draft a command or a message to a coding agent. This works in
+a tab on this computer with a single terminal, tracked or not. Tabs on a remote
+machine are not given instructions.
+
+1. Start at an empty shell or coding agent prompt.
+2. Click **Give instruction…** in the tab's summary, or right-click the active
+   tab and choose **Ask a model…**.
+3. Describe what you want and click **Preview**.
+4. Review the draft and edit it if needed. The model can be wrong, and nothing
+   is sent until you approve it.
+5. Click **Paste + Enter** to submit it, or **Cancel** to discard it.
+
+dtmux pastes the whole line at once, exactly as you see it, and then presses
+Enter once. It does not use your clipboard. Just before each of the two steps it
+checks that the same program is still there. If anything changed, or an
+answer is lost, it stops, says how far it got and never tries again by
+itself.
+
+A draft is one line of up to 2048 characters. Editing the request or switching
+tabs discards the draft. If the program in the tab changes, preview again.
+
+The model receives your request and the kind of program that will get the
+input. It does not receive terminal contents or summaries.
 
 ## Popups
 
@@ -692,6 +719,8 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/opencode-screen.js`| reads what `opencode run` left on the screen         |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
+| `server/tab-control.js`    | drafts input and submits a reviewed line             |
+| `server/tab-input.js`      | checks a prompt, pastes one line and presses Enter   |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |
 | `server/pane-alerts.js`    | finds notifications, command ends and bells in pane output |
 | `server/shell-integration.js` | the rc-file lines `dtmux shell-integration` prints |

@@ -28,6 +28,7 @@
 //                                         windows saved when dtmux last stopped
 //   tracking { w, status }                a tracked tab's state, summary and history
 //                                         (trackStatus in tracker.js)
+//   tab-control { id, ticket, program, agent, input, model } or { id, sent | error }
 //   taken  {}                             a newer page took this session; this
 //                                         socket closes (code 4001) right after
 //   idle   { session, build, remotes }    the session does not exist but saved
@@ -42,6 +43,7 @@
 //   select-window { w, trace?: { id, verbose } }, select-pane { p }, new-window, open { url }
 //   alert-seen { w }       the tab's glow was seen: clear it
 //   new-tracked            a new tracked local tab: recorded from its first byte (tracker.js)
+//   tab-control            preview { id, w, uid, instruction }, send { id, ticket, input }, cancel { id }
 //   new-watch { target }  watch an existing tmux session over SSH
 //   new-remote { name, tracked? }  a new tab on a new VM of that remote (see remotes.js),
 //                          tracked where that is possible (canTrack in remote-config.js)
@@ -72,6 +74,7 @@ import { openExternal } from './open-external.js';
 import { parseBinding, fillTemplate } from './tmux-bindings.js';
 import { findResumeHint } from './resume-hint.js';
 import { windowInfo } from './pane-info.js';
+import { makeTabControl } from './tab-control.js';
 import { closeAgents } from './agent-close.js';
 import { recordBranches, restoreBranch } from './git-branch.js';
 import { savedFor, allSaved, takeSaved, addSaved, renameSaved, savedEvents, newWindowId, ID_OPTION, tabOrderFor, saveTabOrder } from './saved-windows.js';
@@ -498,6 +501,7 @@ function bridge(ws, opts) {
   const send = (msg) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
+  const control = makeTabControl({ tmux, send, view: () => view });
 
   tmux.on('output', (paneId, data) => {
     if (trackKitty(paneId, data)) {
@@ -1023,6 +1027,7 @@ function bridge(ws, opts) {
   ws.on('close', detach);
   function detach() {
     journal('session.bridge.detach', { session, windowCount: view.windows.length, paneCount: view.panes.length, pendingCommands: tmux.pendingCommands });
+    control.close();
     ws.off('message', onMessage);
     ws.off('close', detach);
     savedEvents.off('change', onSavedChange);
@@ -1049,6 +1054,9 @@ function bridge(ws, opts) {
   }
   function handleMessage(msg) {
     switch (msg.t) {
+      case 'tab-control':
+        control.handle(msg);
+        break;
       case 'in':
         if (isPaneId(msg.p) && panes.has(msg.p) && typeof msg.d === 'string') {
           sendBytes(msg.p, Buffer.from(msg.d, msg.bin ? 'latin1' : 'utf8'));

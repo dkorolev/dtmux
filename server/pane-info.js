@@ -65,8 +65,11 @@ export function describePane({ tty, shellPid, dir }, rows) {
       secs: (agentRow ?? lead).secs,
       agent: agentRow ? agentOf(agentRow.args) : null,
     };
-    // Not for the page: the agent's whole command line, for resuming it.
-    if (agentRow) Object.defineProperty(running, 'args', { value: agentRow.args, enumerable: false });
+    // Keep the resume command and the identity of the receiving agent local.
+    if (agentRow) Object.defineProperties(running, {
+      args: { value: agentRow.args },
+      pid: { value: agentRow.pid },
+    });
   }
   return { dir: tildify(dir), openSecs: shell?.secs ?? null, running };
 }

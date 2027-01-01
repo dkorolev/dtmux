@@ -11,6 +11,7 @@ import { withoutTicks } from './inline-code.js';
 import { createTerminal, leaveQueriesToTmux, base64ToBytes, socketUrl, DEFAULT_TEXT_SIZE, TEXT_SIZE_MIN, TEXT_SIZE_MAX, textSize, saveTextSize } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
 import { makePanels } from './panels.js';
+import { makeTabControl } from './tab-control.js';
 import { flipsSummary, isStale, linkText, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
 import { tabSwitchDebug } from './tab-switch-debug.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
@@ -92,6 +93,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (msg.t === 'keys' && hiddenPane(activePane)) return;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
+  const control = makeTabControl({ send, notice: showNotice, focus: () => focusActive(), statusOf: (tab) => tracking.get(tab.uid) });
   let clientLogSent = 0;
   let clientLogResetAt = Date.now() + 60_000;
   const queuedClientLogs = []; // events captured while offline, flushed on next ws.onopen
@@ -234,6 +236,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         case 'state': {
           const receivedAt = performance.now();
           applyState(msg);
+          control.sync(msg);
           tabDebug.applied(msg.tabSwitch, activeWindow, receivedAt);
           break;
         }
@@ -265,6 +268,9 @@ export function startTmuxMode({ container, toolbar, params }) {
           break;
         case 'prompt':
           showPrompt(msg);
+          break;
+        case 'tab-control':
+          control.onMessage(msg);
           break;
         case 'watch-rejected':
           newWatch(msg.target, msg.text);
@@ -395,6 +401,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   // start nothing. The saved windows are dotted tabs above; clicking one
   // starts the session with it. Or start the session empty from here.
   function showIdle(session) {
+    control.close();
     sessionName = session;
     // The session can end under a connected page (its last window was
     // disconnected): drop its panes, keep the tabs.
@@ -492,6 +499,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   }
 
   function resetView({ keepPanes = false } = {}) {
+    control.close();
     if (keepPanes) stage.classList.add('stale');
     else dropPanes();
     closeTabMenu();
@@ -729,6 +737,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         if (!view) {
           view = makeTabSummary({
             onTerminal: () => toggleSummary(w.uid),
+            onAsk: () => control.ask(liveWindows.find((x) => x.uid === w.uid), lastState),
             onMenu: (x, y) => showTabMenu(w.uid, x, y),
           });
           summaries.set(w.id, view);
@@ -1453,6 +1462,7 @@ export function startTmuxMode({ container, toolbar, params }) {
             copyId,
             ...(dir ? [copyItem('Copy recording folder', dir, 'Copied the recording’s folder.')] : []),
             ...ghItem,
+            ...control.menuItems(t.w, lastState),
             null,
             [
               'Disconnect',
@@ -1742,11 +1752,13 @@ export function startTmuxMode({ container, toolbar, params }) {
       return;
     }
     askedSwitch = { window, at: Date.now(), landed: false };
+    // Two quick switches may coalesce into one state at the original tab.
+    if (window !== activeWindow) control.close();
     const trace = tabDebug.start(ws, window, activeWindow, source);
     send({ t: 'select-window', w: window, trace });
   }
   const eatWindowSwitch = (e) => {
-    if (!windowSwitchDirection(e)) return;
+    if (!windowSwitchDirection(e) || control.isOpen()) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.type === 'keydown' && !e.repeat) switchWindow(windowSwitchDirection(e));

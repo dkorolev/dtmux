@@ -1,0 +1,289 @@
+// Model control works in a tab on this computer, tracked or not. Only the user's instruction and
+// the name of the receiving program go to the local model.
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
+import { agentOf, windowInfo } from './pane-info.js';
+import { quote } from './tmux-control.js';
+import { WATCH_FORMAT } from './tmux-watch.js';
+import { REMOTE_OPTION } from './remotes.js';
+import { giveInput, runHere } from './tab-input.js';
+import { DEFAULT_MODEL, modelProblem, requestLocal } from './watcher-ollama.js';
+
+// The field's name says what goes in it. Asked for just "input", a small model
+// tends to give what the command would print.
+const formatOf = (field) => ({
+  type: 'object',
+  properties: { [field]: { type: 'string' } },
+  required: [field],
+  additionalProperties: false,
+});
+
+// A newline or an escape sequence could submit something before the separate
+// Enter. Reject these in both model output and the user's edited preview.
+function oneLine(input) {
+  return typeof input === 'string' && input.length <= 2048 && input.trim().length > 0 &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(input);
+}
+
+const SHELL_EXAMPLES = `
+Task: Say good morning
+Command: echo 'good morning'
+
+Task: Show the date
+Command: date
+
+Task: List the folder "my photos"
+Command: ls 'my photos'
+
+Task: Find text files bigger than 1 MB
+Command: find . -name '*.txt' -size +1M
+
+Task: Find logs changed in the last week
+Command: find . -name '*.log' -mtime -7
+
+Task: Find the word error in the logs folder
+Command: grep -rn 'error' logs
+
+Task: Show the first 5 lines of notes.md
+Command: head -n 5 notes.md
+
+Task: Show the last 3 commits, one line each
+Command: git log --oneline -n 3
+
+Task: Show what is listening on port 3000
+Command: lsof -nP -iTCP:3000 -sTCP:LISTEN`;
+
+// Small models drop the quotes around a name with spaces, and "rm old
+// notes.txt" is about two other files. Put back those the user wrote, unless
+// the words are the command itself.
+export function keepQuotes(instruction, command) {
+  for (const [, double, single] of instruction.matchAll(/"([^"\n]+)"|(?<!\w)'([^'\n]+)'(?!\w)/g)) {
+    const name = double ?? single;
+    if (!/\S\s+\S/.test(name)) continue;
+    let open = '';
+    for (let i = 0; i < command.length; i++) {
+      const c = command[i];
+      if (!open && command.startsWith(name, i) && /\s$/.test(command.slice(0, i)) && /^(?:$|[\s;&|)])/.test(command.slice(i + name.length)) &&
+          !/(?:^|[;&|(])\s*(?:sudo\s+)?$/.test(command.slice(0, i))) {
+        const quoted = `'${name.replaceAll("'", `'\\''`)}'`;
+        command = command.slice(0, i) + quoted + command.slice(i + name.length);
+        i += quoted.length - 1;
+      } else if (c === '\\' && open !== "'") i++;
+      else if (open ? c === open : c === '"' || c === "'") open = open ? '' : c;
+    }
+  }
+  return command;
+}
+
+const AGENT_EXAMPLES = `
+Request: Ask it to add a dark theme. Never touch the logo.
+Message: Add a dark theme. Never touch the logo.
+
+Request: Why is the cache empty?
+Message: Why is the cache empty?`;
+
+// A message to an agent is the user's own words, less an opening "ask it to".
+// Small models drop a "do not" or answer the question, so accept a draft
+// only when it is that, else `faithful` is null and `own` stands in.
+const OPENING = /^(?:please )?(?:(?:ask|tell|get) (?:it|codex|claude(?: code)?|(?:the|this) (?:coding )?agent) to|(?:have|let) (?:it|codex|claude(?: code)?|(?:the|this) (?:coding )?agent)) (?!not\b|never\b)/i;
+export function agentMessage(instruction, drafted) {
+  const words = (s) => s.trim().replace(/\s+/g, ' ');
+  const whole = words(instruction);
+  const rest = whole.replace(OPENING, '');
+  const own = rest === whole ? whole : rest[0].toUpperCase() + rest.slice(1);
+  const text = typeof drafted === 'string' ? words(drafted) : '';
+  return { own, faithful: text === whole || text === own || text === rest ? text : null };
+}
+
+// -> { input, model }, `model` null when the text is the user's, not a draft.
+export async function draftInput({ instruction, program, agent, platform = process.platform === 'darwin' ? 'macOS' : process.platform }, { model = process.env.DTMUX_CONTROL_MODEL || DEFAULT_MODEL, port, signal } = {}) {
+  const field = agent ? 'agent_message' : 'shell_command';
+  const system = agent
+    ? `Rewrite the request as the message to send to ${program}, a coding agent. Do not answer it or carry it out. Keep every sentence and every word, except an opening such as "Ask the agent to" or "Tell it to".\n${AGENT_EXAMPLES}\n\nReturn JSON with "${field}" containing exactly one line.`
+    : `Translate the task into one ${program} command for ${platform}. Never answer the task or show what the command would print. Do only what the task says. Put names that contain spaces in quotes.\n${SHELL_EXAMPLES}\n\nReturn JSON with "${field}" containing exactly one line, without Markdown.`;
+  const content = agent ? `Request: ${instruction}\nMessage:` : `Task: ${instruction}\nCommand:`;
+  const answer = (await requestLocal({ system, content, format: formatOf(field), numPredict: 256, model, port, signal }))?.[field];
+  if (agent) {
+    const { own, faithful } = agentMessage(instruction, answer);
+    const input = faithful ?? own;
+    if (!oneLine(input)) throw new ControlError('The message must be one line of plain text.');
+    return { input, model: faithful === null ? null : model };
+  }
+  // echo ends the line itself. Asked to, small models add a newline as well.
+  const command = typeof answer === 'string' ? answer.trim().replace(/^(echo .*)\n(['"])$/, '$1$2') : '';
+  if (!oneLine(command) || command.includes('```'))
+    throw new ControlError('The model did not return one line of plain text. Try rephrasing the request.');
+  return { input: keepQuotes(instruction, command), model };
+}
+
+const STALE = 'The tab or program changed. Check the terminal and preview again.';
+const busy = (what) => `${what} is running in this tab. Wait until it is done, or use the terminal.`;
+const EMPTY_PROMPT = 'Start with an empty shell or coding agent prompt in the active tab.';
+const TARGET = [
+  '#{window_id}', '#{pane_pid}', '#{pane_current_command}', '#{bracket_paste_flag}',
+  '#{window_active}', '#{window_panes}', '#{pane_dead}', '#{pane_in_mode}',
+  `#{${REMOTE_OPTION}}`, WATCH_FORMAT,
+].join('|');
+
+class ControlError extends Error {}
+
+function emptyComposerPrompt(line, following, cursor) {
+  // Ctrl+A can put the cursor back at an empty prompt's position. Codex
+  // and Claude render the placeholder in dim text (SGR 2), unlike a draft.
+  const visible = stripVTControlCharacters(line);
+  const marker = visible.slice(0, cursor).trimEnd();
+  if (!/^\s*[›❯>$»]$/.test(marker)) return null;
+  if (visible.slice(cursor).trim()) {
+    // The hint can change while reviewing. Only the prompt itself is stable.
+    const withoutHint = line.replace(/\x1b\[(?:0;)?2m[^\x1b]*/g, '');
+    return stripVTControlCharacters(withoutHint).trimEnd() === marker ? marker : null;
+  }
+
+  // Without a hint, guard against a multiline draft starting with a blank
+  // line. Only accept a visible lower border or an otherwise blank screen.
+  for (const row of following) {
+    const text = stripVTControlCharacters(row).trimEnd();
+    if (text) return /^─{3,}$/.test(text) ? marker : null;
+  }
+  return marker;
+}
+
+// Who gets the input: a shell with nothing running in it, or a coding agent.
+function recipient({ command, running, pid }) {
+  const agent = running?.agent || agentOf(command);
+  if (!agent && (running || !/^-?(?:ba|da|k|tc|c|z|fi)?sh$/.test(command))) throw new ControlError(busy(agent || command));
+  return { program: agent || command, agent: !!agent, pid: running?.pid || pid };
+}
+
+// Prompt inspection stays local. Never append to an unfinished command that
+// would be submitted along with the reviewed input. `lines`: the screen from
+// the cursor's line on, with its colors.
+function promptOf(agent, { x, y, lines: [line = '', ...following] }) {
+  if (!/^\d+$/.test(x) || !/^\d+$/.test(y)) throw new ControlError(STALE);
+  // A shell marker must be the only one on the line. In particular
+  // "$ echo $" is unfinished input and ">" can be a continuation prompt.
+  const prompt = agent
+    ? emptyComposerPrompt(line, following, Number(x))
+    : stripVTControlCharacters(line).match(/^[^$#%>❯➜»λ]*[$#%❯➜»λ]\s*$/)?.[0];
+  if (!prompt) throw new ControlError(EMPTY_PROMPT);
+  return { cursor: `${x}|${y}`, line: prompt };
+}
+
+// A window's long id alone survives closing and reopening it. Bind a preview
+// to this live shell and the program accepting input in it as well.
+// -> { target, and how to reach it }. Only `target` has to stay the same.
+async function inspect(tmux, view, { w, uid }, checkPrompt, { run }) {
+  const tab = view.windows.find((entry) => entry.id === w && entry.uid === uid);
+  const panes = view.panes.filter((entry) => entry.window === w);
+  if (!tab?.active || tab.watch || tab.remote || tab.deleting || panes.length !== 1 ||
+      !/^@\d+$/.test(w) || !/^%\d+$/.test(panes[0].id)) throw new ControlError(STALE);
+  const pane = panes[0].id;
+  const info = await new Promise((resolve, reject) => {
+    windowInfo(tmux, w, (err, list) => err ? reject(err) : resolve(list));
+  });
+  if (info.length !== 1 || info[0].id !== pane) throw new ControlError(STALE);
+  const [meta] = await tmux.command(`display -p -t ${pane} ${quote(TARGET + '\t#{cursor_x}\t#{cursor_y}')}`);
+  const [identity, x, y] = meta.split('\t');
+  const [win, pid, command, bracket] = identity.split('|');
+  if (win !== w || !/^\d+$/.test(pid) || !/^[\w.-]+$/.test(command) || !/^[01]$/.test(bracket) ||
+      identity !== `${w}|${pid}|${command}|${bracket}|1|1|0|0||`) throw new ControlError(STALE);
+  const { running, dir } = info[0];
+  const target = { ...recipient({ command, running, pid }), pane, identity, dir };
+  if (checkPrompt) Object.assign(target, promptOf(target.agent, { x, y, lines: await tmux.command(`capture-pane -p -e -t ${pane} -S ${y} -E -`) }));
+  return { target, format: TARGET, run };
+}
+
+// Recheck the target in tmux itself, in the same step as the paste or Enter.
+async function deliver({ target, format, run }, input) {
+  const cursor = '|#{cursor_x}|#{cursor_y}';
+  const [form, expected] = input !== undefined ? [format + cursor, `${target.identity}|${target.cursor}`]
+    : [format, target.identity];
+  const said = await giveInput(run, { pane: target.pane, guard: `#{==:${form},${expected}}`, input });
+  if (said === 'stale') throw new ControlError(STALE);
+  if (said !== 'sent') throw new Error('Unknown');
+}
+
+// One outstanding draft per page, consumed *before* any asynchronous work on
+// Send. A reconnect, a cancelled preview or a duplicate click cannot replay it.
+// `run` runs a script on this computer, see tab-input.js.
+export function makeTabControl({ tmux, send, view, draft = draftInput, run = runHere }) {
+  const model = process.env.DTMUX_CONTROL_MODEL || DEFAULT_MODEL;
+  let current;
+  function close() {
+    current?.controller.abort();
+    current = null;
+  }
+
+  async function handle(msg) {
+    const { action, id } = msg;
+    if (!Number.isSafeInteger(id)) return;
+    const reply = (data) => send({ t: 'tab-control', id, ...data });
+    if (action === 'cancel') {
+      if (current?.id === id) close();
+      return;
+    }
+    if (current?.sending) return;
+    if (action === 'preview') {
+      close();
+      if (typeof msg.instruction !== 'string' || !msg.instruction.trim() || msg.instruction.length > 2048)
+        return reply({ error: 'Enter an instruction of up to 2048 characters.' });
+      const request = { id, w: msg.w, uid: msg.uid, controller: new AbortController() };
+      current = request;
+      try {
+        const { target } = await inspect(tmux, view(), request, true, { run });
+        if (current !== request) return;
+        const { input, model: source } = await draft(
+          { instruction: msg.instruction, program: target.program, agent: target.agent },
+          { model, signal: request.controller.signal },
+        );
+        if (current !== request) return;
+        request.target = target;
+        request.ticket = randomUUID();
+        request.expires = Date.now() + 5 * 60_000;
+        reply({ ticket: request.ticket, program: target.program, agent: target.agent, input, model: source });
+      } catch (err) {
+        if (current !== request) return;
+        close();
+        const error = err.code === 'EBUSY' ? 'The local model is busy. Try again shortly.'
+          : 'Could not draft a line. ' + modelProblem(err.code, model);
+        reply({ error: err instanceof ControlError ? err.message : error });
+      }
+      return;
+    }
+    if (action !== 'send') return;
+    const request = current;
+    if (!request?.ticket || request.id !== id || request.ticket !== msg.ticket || Date.now() > request.expires)
+      return reply({ error: 'Preview this request again before sending.' });
+    request.sending = true;
+    let pasted = false;
+    let entering = false;
+    try {
+      if (!oneLine(msg.input)) throw new ControlError('Use one line of plain text, up to 2048 characters.');
+      const target = request.target;
+      const check = async () => {
+        const live = await inspect(tmux, view(), request, !pasted, { run });
+        const tab = view().windows.find((entry) => entry.id === request.w && entry.uid === request.uid);
+        if (current !== request || !tab?.active || Object.keys(live.target).some((k) => live.target[k] !== target[k])) throw new ControlError(STALE);
+        return { ...live, target };
+      };
+      await deliver(await check(), msg.input);
+      pasted = true;
+      // Coding agents treat Enter during a paste burst as another newline.
+      // Give their input parser time to finish, then send a real Enter key.
+      if (target.agent) await delay(250, undefined, { signal: request.controller.signal });
+      const live = await check();
+      entering = true;
+      await deliver(live);
+      reply({ sent: true });
+    } catch (err) {
+      const error = entering && !(err instanceof ControlError) ? 'Text was pasted, but it is not known whether Enter got through. Check the tab before doing anything else.'
+        : pasted ? 'Text was pasted, but Enter was not pressed. Check the tab before pressing Enter.'
+        : err instanceof ControlError ? err.message : 'It is not known whether the text was pasted. Enter was not pressed. Check the tab before trying again.';
+      if (current === request) reply({ error });
+    } finally {
+      if (current === request) close();
+    }
+  }
+  return { handle, close };
+}
