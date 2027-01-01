@@ -64,11 +64,12 @@ export function flipsSummary(w, { active = true, asked = null, menu = false, now
 }
 
 // A tracked tab's name for a screen reader: its state, and what its dot shows.
-export function tabLabel(name, live, status, summary = false) {
-  if (live && isStale(status)) return [name, 'tracked', MACHINE_WORDS[status.machine?.state]?.toLowerCase() ?? 'machine not connected', summary && 'showing its summary'].filter(Boolean).join(', ');
+export function tabLabel(name, live, status, view = 'terminal') {
+  const shows = { summary: 'showing its summary', split: 'in split view' }[view];
+  if (live && isStale(status)) return [name, 'tracked', MACHINE_WORDS[status.machine?.state]?.toLowerCase() ?? 'machine not connected', shows].filter(Boolean).join(', ');
   if (!live) return `${name}, tracked, not running`;
   const rec = status?.recording ? 'recording' : !status || status.recordingStarting ? 'starting to record' : 'not recording';
-  return [name, 'tracked', rec, status && stateWord(status.state), summary && 'showing its summary'].filter(Boolean).join(', ');
+  return [name, 'tracked', rec, status && stateWord(status.state), shows].filter(Boolean).join(', ');
 }
 
 export function ago(at, now = Date.now()) {
@@ -246,9 +247,10 @@ function historyRow({ first, state }) {
   };
 }
 
-// `onTerminal()`, `onAsk()`, `onMenu(x, y)`. Returns { el, update(name, status), tick(),
+// `onTerminal()`, `onAsk()`, `onSplit()`, `onSummary()`, `onMenu(x, y)`. Those that
+// are left out have no button. Returns { el, update(name, status), tick(),
 // focus() }; tick() moves the clock, and is to be called each second.
-export function makeTabSummary({ onTerminal, onAsk, onMenu }) {
+export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }) {
   const box = el('section', 'tab-summary');
   box.tabIndex = -1;
   box.setAttribute('aria-label', 'Tab summary');
@@ -263,8 +265,14 @@ export function makeTabSummary({ onTerminal, onAsk, onMenu }) {
   const ask = el('button', 'ask', 'Give instruction…');
   ask.title = 'Draft a command or a message with the local model, review it, then send it';
   ask.addEventListener('click', () => onAsk());
+  const split = el('button', '', 'Split view');
+  split.title = 'This summary and a field for instructions, beside the live terminal';
+  split.addEventListener('click', () => onSplit());
+  const alone = el('button', '', 'Show summary');
+  alone.title = 'The summary alone, without the terminal beside it';
+  alone.addEventListener('click', () => onSummary());
   const more = el('button', '', 'More…');
-  back.title = 'Also the first choice when you right-click the tab';
+  back.title = 'The terminal alone, to type in it. A click on the tab’s header does this, too';
   more.title = 'The tab’s menu: rename, copy the recording’s folder, disconnect, close…';
   back.addEventListener('click', onTerminal);
   more.addEventListener('click', () => {
@@ -272,7 +280,7 @@ export function makeTabSummary({ onTerminal, onAsk, onMenu }) {
     onMenu(r.left, r.bottom + 4);
   });
   const buttons = el('span', 'buttons');
-  buttons.append(ask, back, more);
+  buttons.append(...[onAsk && ask, back, onSplit && split, onSummary && alone, more].filter(Boolean));
   head.append(state, elapsed.el, name, buttons);
   const summary = el('p', 'summary');
   summary.setAttribute('aria-live', 'polite');

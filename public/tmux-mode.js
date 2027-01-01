@@ -11,9 +11,11 @@ import { withoutTicks } from './inline-code.js';
 import { createTerminal, leaveQueriesToTmux, base64ToBytes, socketUrl, DEFAULT_TEXT_SIZE, TEXT_SIZE_MIN, TEXT_SIZE_MAX, textSize, saveTextSize } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
 import { makePanels } from './panels.js';
-import { makeTabControl } from './tab-control.js';
+import { LEFT, makeTabControl } from './tab-control.js';
 import { flipsSummary, isStale, linkText, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
 import { tabSwitchDebug } from './tab-switch-debug.js';
+import { makeTabViews } from './tab-views.js';
+import { makeSplitView, splitGeometry } from './split-view.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
 
 export function startTmuxMode({ container, toolbar, params }) {
@@ -57,20 +59,18 @@ export function startTmuxMode({ container, toolbar, params }) {
   const tabInfo = new Map(); // window id -> { panes, at }: the tooltip's facts, fetched on hover
   const closingTabs = new Set(); // keys of tabs being disconnected (their agent is asked to quit first)
   let activePane = null;
-  // Tracked tabs shown as a summary in place of their terminal, by long id.
-  // Kept across a reload of the page. The terminals stay underneath, at their
-  // size and running; nothing typed reaches them (see send).
-  const SUMMARY_KEY = `dtmux.summaries.${params.get('session') || ''}`;
-  const summarized = new Set();
-  try {
-    for (const uid of JSON.parse(sessionStorage.getItem(SUMMARY_KEY)) ?? []) summarized.add(uid);
-  } catch {}
+  // Tracked tabs can show a summary in place of their terminal, or beside it.
+  // The terminal keeps running, and nothing typed reaches it (see send). Under
+  // a summary it keeps its size, too. In a split it has what is left for it.
+  const views = makeTabViews(sessionStorage, `dtmux.tabViews.${params.get('session') || ''}`, `dtmux.summaries.${params.get('session') || ''}`);
   const tracking = new Map(); // long id -> the daemon's status of a tracked tab
-  const summaries = new Map(); // window id -> its summary view
-  const showsSummary = (w) => Boolean(w?.tracked && summarized.has(w.uid));
+  const summaries = new Map(); // window id -> its summary or split view
+  const viewOf = (w) => (w?.tracked ? views.of(w.uid) : 'terminal');
+  const splitOf = (w) => (viewOf(w) === 'split' ? splitGeometry(stage.clientWidth, stage.clientHeight, cell) : null);
+  const sentSizes = new Map(); // window id -> the size tmux was last asked for
   const hiddenPane = (id) => {
     const window = lastState?.panes.find((p) => p.id === id)?.window;
-    return showsSummary(liveWindows.find((w) => w.id === window));
+    return viewOf(liveWindows.find((w) => w.id === window)) !== 'terminal';
   };
   function focusActive() {
     const view = summaries.get(activeWindow);
@@ -89,7 +89,8 @@ export function startTmuxMode({ container, toolbar, params }) {
   const panels = makePanels({ send: (msg) => send(msg), focus: () => focusActive() });
   const send = (msg) => {
     if (msg.t === 'in' && (msg.d === '\x03' || msg.d === '\x04') && panes.get(msg.p)?.initializedOn !== ws) return;
-    if (['in', 'paste-image'].includes(msg.t) && hiddenPane(msg.p)) return;
+    // What a terminal answers to a program by itself is not typed.
+    if (['in', 'paste-image'].includes(msg.t) && hiddenPane(msg.p) && !(msg.t === 'in' && /^\x1b\[\?\d+u$/.test(msg.d))) return;
     if (msg.t === 'keys' && hiddenPane(activePane)) return;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
@@ -170,6 +171,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     const query = { cols: grid.cols, rows: grid.rows };
     if (params.get('session')) query.session = params.get('session');
     ws = new WebSocket(socketUrl(query));
+    sentSizes.clear(); // tmux keeps them for one connection
     ws.onopen = () => {
       if (retry) {
         clearTimeout(retry.overlayTimer);
@@ -245,6 +247,7 @@ export function startTmuxMode({ container, toolbar, params }) {
           if (!w) break;
           tracking.set(w.uid, msg.status);
           summaries.get(w.id)?.update(w.name, msg.status);
+          control.refresh(w, lastState);
           renderTabs();
           break;
         }
@@ -401,7 +404,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   // start nothing. The saved windows are dotted tabs above; clicking one
   // starts the session with it. Or start the session empty from here.
   function showIdle(session) {
-    control.close();
+    control.suspend('The tab was closed.');
     sessionName = session;
     // The session can end under a connected page (its last window was
     // disconnected): drop its panes, keep the tabs.
@@ -491,15 +494,16 @@ export function startTmuxMode({ container, toolbar, params }) {
 
   function dropPanes() {
     stage.classList.remove('stale');
+    for (const view of summaries.values()) view.remove();
+    summaries.clear();
     for (const pane of panes.values()) pane.term.dispose();
     panes.clear();
     for (const el of windowEls.values()) el.remove();
     windowEls.clear();
-    summaries.clear();
   }
 
   function resetView({ keepPanes = false } = {}) {
-    control.close();
+    control.suspend('The connection was interrupted. Preview again before you send this.', { lost: true });
     if (keepPanes) stage.classList.add('stale');
     else dropPanes();
     closeTabMenu();
@@ -656,15 +660,13 @@ export function startTmuxMode({ container, toolbar, params }) {
     }
     lastState = state;
     const { windows, panes: list } = state;
-    const layout = new Map();
-    for (const w of windows) for (const leaf of parseLayout(w.layout)) layout.set(leaf.id, leaf);
-
     const liveIds = new Set(windows.map((w) => w.id));
     for (const [id, el] of windowEls) {
       if (!liveIds.has(id)) {
+        summaries.get(id)?.remove();
+        summaries.delete(id);
         el.remove();
         windowEls.delete(id);
-        summaries.delete(id);
       }
     }
     for (const w of windows) {
@@ -692,17 +694,8 @@ export function startTmuxMode({ container, toolbar, params }) {
       if (!winEl) continue;
       const pane = panes.get(info.id) ?? createPane(info, winEl);
       if (pane.el.parentElement !== winEl) winEl.append(pane.el);
-      const leaf = layout.get(info.id) ?? { x: 0, y: 0 };
-      Object.assign(pane.el.style, {
-        left: `${leaf.x * cell.w}px`,
-        top: `${leaf.y * cell.h}px`,
-        width: `${info.width * cell.w}px`,
-        height: `${info.height * cell.h}px`,
-      });
-      if (pane.term.cols !== info.width || pane.term.rows !== info.height) pane.term.resize(info.width, info.height);
     }
-
-    for (const w of windows) renderBorders(windowEls.get(w.id), bordersFor(w, list));
+    layoutPanes();
     for (const w of windows) renderEnded(w, windowEls.get(w.id), list.find((p) => p.window === w.id));
 
     const win = windows.find((w) => w.active);
@@ -711,6 +704,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     liveWindows = windows;
     haveState = true;
     renderSummaries();
+    sizeWindows();
     stage.classList.remove('stale');
     renderTabs();
     // Popups of the tab left behind go with it.
@@ -725,31 +719,93 @@ export function startTmuxMode({ container, toolbar, params }) {
     alertSeen();
   }
 
-  // Put a summary over the tabs that show one, and take it off the others.
+  // Each pane where tmux's layout has it, right of or above the summary if
+  // the tab is split.
+  function layoutPanes() {
+    if (!lastState) return;
+    const { windows, panes: list } = lastState;
+    for (const w of windows) {
+      const winEl = windowEls.get(w.id);
+      if (!winEl) continue;
+      const layout = new Map(parseLayout(w.layout).map((leaf) => [leaf.id, leaf]));
+      const g = splitOf(w);
+      const [dx, dy] = [g?.term?.x ?? 0, g?.term?.y ?? 0];
+      for (const info of list) {
+        const pane = info.window === w.id && panes.get(info.id);
+        if (!pane) continue;
+        const leaf = layout.get(info.id) ?? { x: 0, y: 0 };
+        Object.assign(pane.el.style, {
+          left: `${dx + leaf.x * cell.w}px`,
+          top: `${dy + leaf.y * cell.h}px`,
+          width: `${info.width * cell.w}px`,
+          height: `${info.height * cell.h}px`,
+        });
+        if (pane.term.cols !== info.width || pane.term.rows !== info.height) pane.term.resize(info.width, info.height);
+        // Only looked at: the keyboard has nothing to do there.
+        if (pane.term.textarea) pane.term.textarea.tabIndex = g ? -1 : 0;
+      }
+      renderBorders(winEl, bordersFor(w, list), dx, dy);
+      if (g) summaries.get(w.id)?.place?.(g);
+    }
+  }
+
+  // Tell tmux how large the split tabs are. The others have the page's size.
+  function sizeWindows() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    for (const w of liveWindows) {
+      const term = splitOf(w)?.term;
+      const want = term ? `${term.cols}x${term.rows}` : '';
+      if ((sentSizes.get(w.id) ?? '') === want) continue;
+      sentSizes.set(w.id, want);
+      send({ t: 'window-size', w: w.id, ...(term ? { cols: term.cols, rows: term.rows } : {}) });
+    }
+    const live = new Set(liveWindows.map((w) => w.id));
+    for (const id of sentSizes.keys()) if (!live.has(id)) sentSizes.delete(id);
+  }
+
+  // Put a summary over the tabs that show one, or beside their terminal, and
+  // take it off the others.
   function renderSummaries() {
     const live = new Set(liveWindows.map((w) => w.uid));
     for (const uid of tracking.keys()) if (!live.has(uid)) tracking.delete(uid);
     for (const w of liveWindows) {
       const winEl = windowEls.get(w.id);
       if (!winEl) continue;
+      const kind = viewOf(w);
       let view = summaries.get(w.id);
-      if (showsSummary(w)) {
-        if (!view) {
-          view = makeTabSummary({
-            onTerminal: () => toggleSummary(w.uid),
-            onAsk: () => control.ask(liveWindows.find((x) => x.uid === w.uid), lastState),
-            onMenu: (x, y) => showTabMenu(w.uid, x, y),
-          });
-          summaries.set(w.id, view);
-          winEl.append(view.el);
-        }
-        view.update(w.name, tracking.get(w.uid));
-      } else if (view) {
-        view.el.remove();
+      if (view && (view.kind !== kind || view.uid !== w.uid)) {
+        view.remove();
         summaries.delete(w.id);
+        view = null;
       }
-      winEl.classList.toggle('summarized', summaries.has(w.id));
+      if (!view && kind !== 'terminal') {
+        view = makeOverview(w, kind, winEl);
+        summaries.set(w.id, view);
+      }
+      view?.update(w.name, tracking.get(w.uid));
+      const g = splitOf(w);
+      if (g) view.place(g);
+      winEl.classList.toggle('summarized', kind === 'summary' || g?.mode === 'panel');
+      winEl.classList.toggle('split-view', kind === 'split');
     }
+  }
+  function makeOverview(w, kind, winEl) {
+    const summary = makeTabSummary({
+      onTerminal: () => setView(w.uid, 'terminal'),
+      ...(kind === 'split'
+        ? { onSummary: () => setView(w.uid, 'summary') }
+        : { onSplit: () => setView(w.uid, 'split'), onAsk: () => control.ask(liveWindows.find((x) => x.uid === w.uid), lastState) }),
+      onMenu: (x, y) => showTabMenu(w.uid, x, y),
+    });
+    const common = { kind, uid: w.uid, update: summary.update, tick: summary.tick };
+    if (kind === 'summary') {
+      winEl.append(summary.el);
+      return { ...common, focus: summary.focus, remove: () => summary.el.remove() };
+    }
+    const composer = control.inline(w, lastState);
+    const split = makeSplitView({ summary, composer });
+    winEl.append(split.panel, split.bar);
+    return { ...common, focus: composer.focus, place: split.place, remove: split.remove, composer };
   }
   // The ages in it ("12s ago") move on by themselves, and so does the wait
   // for the model and the clock, by the second.
@@ -765,21 +821,63 @@ export function startTmuxMode({ container, toolbar, params }) {
     else view.update(w.name, status);
   }, 0);
 
-  // Terminal <-> summary, for a tracked tab; the tab comes to the front.
-  // `focus`: false leaves it where it is, on the tab for one using the keyboard.
-  function toggleSummary(uid, { focus = true } = {}) {
+  // What a tracked tab shows: 'terminal', 'summary' or 'split'. The tab comes to
+  // the front. `focus`: false leaves it where it is, on the tab for one using
+  // the keyboard.
+  function setView(uid, view, { focus = true } = {}) {
     const w = liveWindows.find((x) => x.uid === uid);
     if (!w?.tracked) return;
-    if (!summarized.delete(uid)) summarized.add(uid);
+    views.set(uid, view);
     if (!w.active) requestTabSwitch(w.id, 'summary');
-    try {
-      sessionStorage.setItem(SUMMARY_KEY, JSON.stringify([...summarized]));
-    } catch {}
     setPrefixArmed(false);
     renderSummaries();
+    layoutPanes();
+    sizeWindows();
     renderTabs();
     if (w.active && focus) focusActive();
   }
+
+  // In a split tab the keyboard is for the instruction, wherever the pointer
+  // was last. The terminal can be scrolled, and its text selected and copied.
+  const splitView = () => {
+    const view = summaries.get(activeWindow);
+    return view?.composer && !control.isOpen() && !tabMenu && !document.querySelector('dialog[open], .confirm-delete, .tmux-prompt, .tab-rename') ? view : null;
+  };
+  const inPane = (target) => target instanceof Element && target.closest('.split-view > .tmux-pane');
+  const isField = (target) => target instanceof Element && target.closest('input, textarea, select, [contenteditable]');
+  let lastPointer = 'mouse';
+  window.addEventListener('pointerdown', (e) => (lastPointer = e.pointerType), true);
+  stage.addEventListener('focusin', (e) => {
+    if (!inPane(e.target)) return;
+    if (lastPointer === 'touch') e.target.blur(); // or the keyboard of a phone comes up
+    else summaries.get(activeWindow)?.focus();
+  });
+  window.addEventListener('keydown', (e) => {
+    const view = splitView();
+    if (!view || e.metaKey || e.ctrlKey || e.altKey || e.key.length !== 1 || isField(e.target)) return;
+    if (e.target !== document.body && (!e.target.classList?.contains('tab-summary') || e.key === ' ')) return;
+    view.composer.focus(); // and the letter goes there
+  }, true);
+  window.addEventListener('paste', (e) => {
+    const view = splitView();
+    if (!view || (isField(e.target) && !inPane(e.target))) return;
+    const text = e.clipboardData?.getData('text/plain');
+    e.preventDefault();
+    e.stopPropagation();
+    if (!text) return showNotice('Only text can be pasted into an instruction. Show the terminal to paste an image into it.');
+    view.composer.focus();
+    view.composer.insert(text);
+  }, true);
+  window.addEventListener('copy', (e) => {
+    const view = splitView();
+    const field = isField(e.target);
+    if (!view || (field && field.selectionStart !== field.selectionEnd) || (!field && String(getSelection()))) return;
+    const term = lastState.panes.filter((p) => p.window === activeWindow).map((p) => panes.get(p.id)?.term).find((x) => x?.hasSelection());
+    if (!term) return;
+    e.clipboardData.setData('text/plain', term.getSelection());
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 
   // A tab glows when its long command ends (green, red when it failed), when
   // its program sends a notification, or when it rings in the background (see
@@ -904,6 +1002,17 @@ export function startTmuxMode({ container, toolbar, params }) {
     leaveQueriesToTmux(term);
     term.open(el);
     attachImagePaste(el, (file) => sendPastedImage(info.id, file));
+    // Only looked at, it scrolls also under a program that wants the wheel.
+    let wheel = 0;
+    term.attachCustomWheelEventHandler((e) => {
+      if (term.modes.mouseTrackingMode === 'none' || !hiddenPane(info.id)) return true;
+      e.preventDefault();
+      wheel += e.deltaMode === 1 ? e.deltaY : e.deltaMode === 2 ? e.deltaY * term.rows : e.deltaY / cell.h;
+      const lines = Math.trunc(wheel);
+      wheel -= lines;
+      if (lines) term.scrollLines(lines);
+      return false;
+    });
     term.onData((d) => send({ t: 'in', p: info.id, d }));
     term.onBinary((d) => send({ t: 'in', p: info.id, d, bin: true }));
     // Clicking a pane makes it tmux's active pane too.
@@ -935,7 +1044,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     return paneBorders(leaves);
   }
 
-  function renderBorders(winEl, borders) {
+  function renderBorders(winEl, borders, dx = 0, dy = 0) {
     if (!winEl) return;
     for (const old of winEl.querySelectorAll('.tmux-resize')) old.remove();
     for (const border of borders) {
@@ -948,16 +1057,16 @@ export function startTmuxMode({ container, toolbar, params }) {
       const start = border.lo * along;
       const length = (border.hi - border.lo) * along;
       if (border.axis === 'x') {
-        Object.assign(el.style, { left: `${at}px`, width: `${thickness}px`, top: `${start}px`, height: `${length}px` });
+        Object.assign(el.style, { left: `${dx + at}px`, width: `${thickness}px`, top: `${dy + start}px`, height: `${length}px` });
       } else {
-        Object.assign(el.style, { top: `${at}px`, height: `${thickness}px`, left: `${start}px`, width: `${length}px` });
+        Object.assign(el.style, { top: `${dy + at}px`, height: `${thickness}px`, left: `${dx + start}px`, width: `${length}px` });
       }
-      el.addEventListener('mousedown', (e) => startResize(e, border));
+      el.addEventListener('mousedown', (e) => startResize(e, border, dx, dy));
       winEl.append(el);
     }
   }
 
-  function startResize(e, border) {
+  function startResize(e, border, dx, dy) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -974,7 +1083,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         stage.append(shield);
       }
       const rect = stage.getBoundingClientRect();
-      const pos = (border.axis === 'x' ? ev.clientX - rect.left : ev.clientY - rect.top);
+      const pos = (border.axis === 'x' ? ev.clientX - rect.left - dx : ev.clientY - rect.top - dy);
       const size = Math.floor(pos / across + 1e-6) - border.origin;
       if (size < 1 || size === last) return;
       last = size;
@@ -1091,7 +1200,7 @@ export function startTmuxMode({ container, toolbar, params }) {
           delete el.dataset.badgeKind;
         }
       }
-      if (t.w.tracked) el.setAttribute('aria-label', tabLabel(label, t.kind === 'live', status, t.kind === 'live' && showsSummary(t.w)));
+      if (t.w.tracked) el.setAttribute('aria-label', tabLabel(label, t.kind === 'live', status, t.kind === 'live' ? viewOf(t.w) : undefined));
       else el.removeAttribute('aria-label');
       if (t.kind === 'live' && t.w.tracked) {
         el.classList.toggle('unrecorded', Boolean(status && !status.recording && !status.recordingStarting));
@@ -1170,7 +1279,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       lines.push('', `Tracked · ${recordingText(status)}`);
       if (isStale(status)) lines.push(linkText(status));
       if (status) lines.push(`${isStale(status) ? 'Before that: ' : ''}${stateWord(status.state)}${status.summary ? `: ${withoutTicks(status.summary, { rules: status.model === 'rules' })}` : ''}`);
-      const other = showsSummary(w) ? 'terminal' : 'summary';
+      const other = { terminal: 'terminal', summary: 'summary', split: 'split view' }[views.other(w.uid)];
       lines.push('', w.active ? `Drag to reorder · click for the ${other} · right-click for more` : `Drag to reorder · right-click for the ${other} and more`);
     } else lines.push('', 'Drag to reorder · right-click for more');
     return lines.join('\n');
@@ -1300,7 +1409,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         return;
       }
       clickedTab = { key, at: Date.now() };
-      if (t.kind === 'live' && flipsSummary(t.w, { active, asked: askedSwitch, menu: dismissed })) toggleSummary(t.w.uid, { focus: !byKey });
+      if (t.kind === 'live' && flipsSummary(t.w, { active, asked: askedSwitch, menu: dismissed })) setView(t.w.uid, views.other(t.w.uid), { focus: !byKey });
       else if (t.kind === 'live') {
         requestTabSwitch(t.w.id, 'click');
         focusActive();
@@ -1452,9 +1561,11 @@ export function startTmuxMode({ container, toolbar, params }) {
         ? [
             ...(t.w.tracked
               ? [
-                  showsSummary(t.w)
-                    ? ['Show terminal', 'Go to this tab and show its terminal again', () => toggleSummary(t.w.uid)]
-                    : ['Show summary', 'Go to this tab and show what it is doing in place of its terminal, which keeps running', () => toggleSummary(t.w.uid)],
+                  ...[
+                    ['terminal', 'Show terminal', 'Go to this tab and show its terminal again'],
+                    ['summary', 'Show summary', 'Go to this tab and show what it is doing in place of its terminal, which keeps running'],
+                    ['split', 'Split view', 'Go to this tab and show its summary and a field for instructions beside the live terminal'],
+                  ].filter(([view]) => view !== viewOf(t.w)).map(([view, label, title]) => [label, title, () => setView(t.w.uid, view)]),
                   null,
                 ]
               : []),
@@ -1753,7 +1864,8 @@ export function startTmuxMode({ container, toolbar, params }) {
     }
     askedSwitch = { window, at: Date.now(), landed: false };
     // Two quick switches may coalesce into one state at the original tab.
-    if (window !== activeWindow) control.close();
+    if (window !== activeWindow) control.suspend(LEFT);
+    askedSwitch = { window, at: Date.now(), landed: false };
     const trace = tabDebug.start(ws, window, activeWindow, source);
     send({ t: 'select-window', w: window, trace });
   }
@@ -1847,6 +1959,9 @@ export function startTmuxMode({ container, toolbar, params }) {
     };
   }
   function refit() {
+    if (haveState) renderSummaries();
+    layoutPanes();
+    sizeWindows();
     const g = gridSize();
     if (g.cols === grid.cols && g.rows === grid.rows) return;
     grid = g;
@@ -1941,7 +2056,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     showMenu(
       [
         ['New window', 'A new tmux window on this machine', newLocalWindow],
-        ['New tracked tab', 'A new local tab that is recorded from the start and summed up as it runs; its right-click menu shows the summary', () => send({ t: 'new-tracked' })],
+        ['New tracked tab', 'A new local tab that is recorded from the start and summed up as it runs; its right-click menu shows the summary or a split view', () => send({ t: 'new-tracked' })],
         ['Watch remote tmux…', 'Connect over SSH to an existing tmux session in read-only mode', newWatch, WATCH_COLOR],
         ...(idle ? [] : remotes).flatMap((x) => [[
           x.asks ? `New ${x.label}…` : `New ${x.label} ${x.noun}${x.paid ? '…' : ''}`,
@@ -2152,9 +2267,9 @@ export function startTmuxMode({ container, toolbar, params }) {
   const forceSelect = (e) => {
     if (!e.isTrusted || e.altKey) return;
     if (e.type === 'mousedown') {
-      if (e.button !== 0 || !overTerminal(e) || !(plainSelect || e.metaKey)) return;
+      if (e.button !== 0 || !overTerminal(e) || !(plainSelect || e.metaKey || inPane(e.target))) return;
       plainDrag = true;
-    } else if (!plainDrag && !(plainSelect && overTerminal(e))) return;
+    } else if (!plainDrag && !((plainSelect || inPane(e.target)) && overTerminal(e))) return;
     if (e.type === 'mouseup') plainDrag = false;
     e.stopImmediatePropagation();
     e.preventDefault();

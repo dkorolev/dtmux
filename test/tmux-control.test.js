@@ -249,6 +249,48 @@ test('reconnecting initializes the active pane first and every other pane once',
   }
 });
 
+test('one tab can have a size of its own, which the others and the next connection do not', { skip: !hasTmux }, async () => {
+  killTestTmux();
+  const session = 'split-size';
+  execFileSync('tmux', ['-L', socketName, '-f', '/dev/null', 'new-session', '-d', '-s', session, 'cat', ';', 'new-window', '-t', `${session}:`, 'cat']);
+  const sizes = () => execFileSync('tmux', ['-L', socketName, 'list-windows', '-t', session, '-F', '#{window_width}x#{window_height}'], { encoding: 'utf8' }).trim().split('\n').join(' ');
+  const until = async (want) => {
+    for (let i = 0; i < 100 && sizes() !== want; i++) await new Promise((r) => setTimeout(r, 30));
+    assert.equal(sizes(), want);
+  };
+  const { server, wss } = await startServer({ port: 0 });
+  const { port } = server.address();
+  const open = async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=120&rows=40`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+    const state = await new Promise((resolve, reject) => {
+      ws.once('error', reject);
+      ws.on('message', (raw) => JSON.parse(raw).t === 'state' && resolve(JSON.parse(raw)));
+    });
+    return { ws, w: state.windows[0].id, send: (msg) => ws.send(JSON.stringify(msg)) };
+  };
+  try {
+    let page = await open();
+    await until('120x40 120x40');
+    page.send({ t: 'window-size', w: page.w, cols: 60, rows: 30 });
+    await until('60x30 120x40');
+    page.send({ t: 'size', cols: 130, rows: 41 });
+    await until('60x30 130x41');
+    for (const bad of [{ w: '@99', cols: 50, rows: 20 }, { w: `${page.w}; kill-server`, cols: 50, rows: 20 }, { w: page.w, cols: 1, rows: 20 }, { w: page.w, cols: 'x', rows: 20 }]) page.send({ t: 'window-size', ...bad });
+    page.send({ t: 'size', cols: 131, rows: 41 });
+    await until('60x30 131x41');
+    page.send({ t: 'window-size', w: page.w });
+    await until('131x41 131x41');
+    page.send({ t: 'window-size', w: page.w, cols: 60, rows: 30 });
+    await until('60x30 131x41');
+    page = await open();
+    await until('120x40 120x40');
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    await new Promise((resolve) => server.close(resolve));
+    killTestTmux();
+  }
+});
+
 test('WebSocket session never loses tabs when keystrokes overlap tab switches', { skip: !hasTmux }, async () => {
   killTestTmux();
   const session = 'ws-tabs-stay';

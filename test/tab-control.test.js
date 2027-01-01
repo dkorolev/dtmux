@@ -457,7 +457,7 @@ test('the prompt has the screen as data before the task, and an echo is no actio
 test('the preview says where its line is from', () => {
   assert.match(origin({ model: 'small' }), /drafted by small/);
   assert.match(origin({ model: null }), /your own words/);
-  assert.match(origin({ model: null, resume: 'session' }), /session named in this tab/);
+  assert.match(origin({ model: null, resume: 'session' }), /without a model/);
   assert.match(origin({ model: null, resume: 'list' }), /choose/);
 });
 
