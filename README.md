@@ -551,6 +551,7 @@ not open or take over a page, and they bring no tab to the front.
 dtmux tabs                          # the open tabs, their terminals and IDs
 dtmux tab status @3                 # what each terminal of a tab is doing
 dtmux tab screen %5                 # the text of one terminal, secrets masked
+dtmux tab recap %5                  # what happened there, by two local models
 dtmux tab view @3 split             # or terminal, or summary
 dtmux tab ask @3 "run the tests"    # a preview, and then your yes
 dtmux tab send @3 "make test"       # the same for one exact line
@@ -561,6 +562,22 @@ dtmux ID or the first four or more characters of that, or by its exact name. A d
 is the terminal that the command runs in. If a name fits more than one tab, nothing
 is done and the command lists them. `dtmux tabs` and `dtmux tab status` take
 `--json`.
+
+`dtmux tab recap` tells what happened in one terminal: a headline, up to four
+phases and what is open. Two local models read the newest 400 lines apart from
+each other, in parts and then as a whole, and both answers are shown, because one
+can be wrong where the other is not. dtmux says by its rules what the terminal is
+doing now, and the models do not decide that. The text loses its secrets before
+a model gets it, and each answer loses them again. Nothing leaves this computer.
+It needs Ollama with both models, about 10 GB.
+
+```bash
+ollama pull gemma4:e4b
+ollama pull qwen3.5:4b
+```
+
+`DTMUX_RECAP_MODELS` names other local models, separated by commas. A recap
+takes 15 to 45 seconds.
 
 `dtmux tab view` works for tracked tabs, also with no page open. An open page
 follows within about a second. What you typed as an instruction stays, and a line
@@ -704,7 +721,9 @@ computer.
 The terminal shows everything as it is. A summary and the text for a model do
 not. dtmux takes out common forms of passwords, tokens and keys, a password that
 is said in a sentence, and every value of its own environment and arguments that
-is named like a secret or looks like one. The answer of a model is cleaned in
+is named like a secret or looks like one. What the text itself gives to such a
+name, as in `export API_KEY=…`, is taken out wherever else it is printed. The
+answer of a model is cleaned in
 the same way before it is stored. dtmux cannot recognize every secret.
 
 When a program shows a question, or a coding agent has ended its turn, the
@@ -977,6 +996,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
 | `server/mcp.js`            | `dtmux mcp`, stored summaries for an MCP client      |
 | `server/tab-commands.js`   | `dtmux tabs` and `dtmux tab`, tabs from a terminal   |
+| `server/session-recap.js`  | `dtmux tab recap`, a terminal told by two models     |
 | `server/tab-view.js`       | which view a tracked tab shows, kept in tmux         |
 | `server/mcp-control.js`    | `dtmux mcp --control`, one tab to read and operate   |
 | `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
