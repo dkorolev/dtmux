@@ -62,7 +62,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   // Tracked tabs can show a summary in place of their terminal, or beside it.
   // The terminal keeps running, and nothing typed reaches it (see send). Under
   // a summary it keeps its size, too. In a split it has what is left for it.
-  const views = makeTabViews(sessionStorage, `dtmux.tabViews.${params.get('session') || ''}`, `dtmux.summaries.${params.get('session') || ''}`);
+  const views = makeTabViews(() => sessionStorage, `dtmux.tabViews.${params.get('session') || ''}`, `dtmux.summaries.${params.get('session') || ''}`);
   const tracking = new Map(); // long id -> the daemon's status of a tracked tab
   const summaries = new Map(); // window id -> its summary or split view
   const viewOf = (w) => (w?.tracked ? views.of(w.uid) : 'terminal');
@@ -94,7 +94,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (msg.t === 'keys' && hiddenPane(activePane)) return;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
-  const control = makeTabControl({ send, notice: showNotice, focus: () => focusActive(), statusOf: (tab) => tracking.get(tab.uid) });
+  const control = makeTabControl({ send, notice: showNotice, focus: () => focusActive(), onTerminal: (tab) => setView(tab.uid, 'terminal'), statusOf: (tab) => tracking.get(tab.uid) });
   let clientLogSent = 0;
   let clientLogResetAt = Date.now() + 60_000;
   const queuedClientLogs = []; // events captured while offline, flushed on next ws.onopen
@@ -272,6 +272,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         case 'prompt':
           showPrompt(msg);
           break;
+        case 'tab-control-model':
         case 'tab-control':
           control.onMessage(msg);
           break;

@@ -19,6 +19,7 @@ function fixture(draft = async () => 'pwd') {
   const view = { windows: [tab], panes: [{ id: '%6', window: tab.id }] };
   const replies = [];
   const writes = [];
+  const told = []; // that a model is asked
   const terminal = { program: 'zsh', prompt: '$', above: [] };
   const tmux = {
     run(line, done) {
@@ -40,9 +41,9 @@ function fixture(draft = async () => 'pwd') {
     writes.push({ script, stdin });
     return terminal.result ?? { code: 0, out: 'sent\n' };
   };
-  const control = makeTabControl({ tmux, run, view: () => view, send: (msg) => replies.push(msg), draft: async (...args) => ({ input: await draft(...args), model: 'small' }) });
+  const control = makeTabControl({ tmux, run, view: () => view, send: (msg) => replies.push(msg), onModel: (msg) => told.push(msg), draft: async (...args) => ({ input: await draft(...args), model: 'small' }) });
   const submit = (input) => control.handle({ action: 'send', id: 1, ticket: replies[0]?.ticket, input });
-  return { control, tab, view, terminal, submit, replies, writes };
+  return { control, tab, view, terminal, submit, replies, writes, told };
 }
 
 test('the model receives the instruction, recipient and screen, then a single reviewed edit can be submitted', async () => {
@@ -468,4 +469,65 @@ test('the file that a screen is about is one that is there, and only when it is 
     ['Could not load settings. See the log: /tmp/app-80.log.', '/tmp/app-80.log'],
     ['README.md  build.log', null], ['shop@1.0.0 took 2.5s', null], ['https://example.com/a.html', null], ['', null],
   ]) assert.equal(fileOn(screen), file, screen);
+});
+
+test('nothing is drafted for, or pasted into, a list that a coding agent shows', async () => {
+  const list = ['  2 hours ago · main', '  Other work', '', '  ↑/↓ to navigate · space to preview · enter to resume · ctrl+a to show all', '  projects · esc to close'];
+  // Its row can look like an empty prompt with a hint in it.
+  for (const prompt of ['❯ \x1b[2mMade-up title\x1b[0m', '❯ Made-up title', '❯']) {
+    const f = fixture(() => assert.fail('no model'));
+    Object.assign(f.terminal, { program: 'claude', prompt, following: list });
+    await f.control.handle({ ...preview, instruction: 'resume the first one' });
+    assert.match(f.replies[0].error, /waits for a choice from a list/);
+    assert.deepEqual([f.replies[0].code, f.replies[0].asked, f.told], ['session', false, []]);
+  }
+  const other = fixture(() => assert.fail('no model'));
+  Object.assign(other.terminal, { program: 'claude', prompt: '❯ 1. Yes', following: ['  2. No', '', 'Enter to select · ↑/↓ to navigate · Esc to cancel'] });
+  await other.control.handle(preview);
+  assert.deepEqual([other.replies[0].code, other.replies[0].asked], ['item', false]);
+  // It opens between the preview and the paste.
+  const f = fixture(async () => 'fix it');
+  Object.assign(f.terminal, { program: 'claude', prompt: '❯' });
+  await f.control.handle({ ...preview, instruction: 'fix it' });
+  assert.equal(f.replies[0].input, 'fix it');
+  f.terminal.following = list;
+  await f.submit('fix it');
+  assert.deepEqual([f.replies.at(-1).code, f.replies.at(-1).pasted, f.writes.length], ['session', 'no', 0]);
+});
+
+test('a refusal says which it is, whether a model was asked, and whether text is in the terminal', async () => {
+  const fine = fixture();
+  await fine.control.handle(preview);
+  assert.deepEqual(fine.told.map((m) => [m.id, typeof m.model]), [[1, 'string']]);
+  const busy = fixture(() => assert.fail('no model'));
+  busy.terminal.program = 'vim';
+  await busy.control.handle(preview);
+  assert.deepEqual([busy.replies[0].code, busy.replies[0].asked, busy.told], ['busy', false, []]);
+  const typed = fixture(() => assert.fail('no model'));
+  typed.terminal.prompt = '$ echo unfinished';
+  await typed.control.handle(preview);
+  assert.deepEqual([typed.replies[0].code, typed.replies[0].asked], ['prompt', false]);
+  const down = fixture(async () => { throw new Error('made-up failure'); });
+  await down.control.handle(preview);
+  assert.deepEqual([down.replies[0].code, down.replies[0].asked, down.told.length], [undefined, true, 1]);
+  // After a click on Paste + Enter.
+  for (const fail of [1, 2]) {
+    const f = fixture();
+    await f.control.handle(preview);
+    Object.defineProperty(f.terminal, 'result', { get: () => (f.writes.length >= fail ? { code: 255, out: '' } : undefined) });
+    await f.submit('pwd');
+    assert.equal(f.replies[1].pasted, 'unknown');
+    await f.submit('pwd');
+    assert.equal(f.replies[2].pasted, 'no');
+  }
+  const moved = fixture();
+  await moved.control.handle(preview);
+  moved.terminal.prompt = '$ echo typed since';
+  await moved.submit('pwd');
+  assert.deepEqual([moved.replies[1].code, moved.replies[1].pasted, moved.writes.length], ['prompt', 'no', 0]);
+  const gone = fixture();
+  await gone.control.handle(preview);
+  gone.terminal.result = { code: 0, out: 'stale\n' };
+  await gone.submit('pwd');
+  assert.deepEqual([gone.replies[1].code, gone.replies[1].pasted], ['stale', 'no']);
 });

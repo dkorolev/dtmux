@@ -574,6 +574,9 @@ machine are not given instructions.
    the bottom left.
 3. Describe what you want and click **Preview**, or press Cmd+Enter or
    Ctrl+Enter. Enter alone starts a new line.
+   The button says **Checking…** while dtmux looks at the terminal and
+   **Thinking…** while a model works, with the seconds if it takes a while.
+   **Cancel** or Esc stops it.
 4. Review the draft and edit it if needed. The model can be wrong, and nothing
    is sent until you approve it.
 5. Click **Paste + Enter** to submit it, or press Cmd+Enter in the preview
@@ -590,12 +593,24 @@ discards the draft. If you switch tabs, lose the connection or change the progra
 in the tab, the draft cannot be sent until you preview again. What you typed and
 did not send stays with its tab until you reload the page.
 
+Right above the buttons a colored box says how it went: what was sent, or that
+nothing was sent and why. If text was pasted but not submitted, or dtmux cannot
+tell, it says so.
+
+A coding agent that shows a list, such as Claude Code's sessions to resume, takes
+no instruction. The field says **Choose a session in the terminal** as soon as
+dtmux sees such a list in a tracked tab, or else when you click **Preview**. No
+model is asked then. Click **Show terminal** and choose. Your instruction stays
+in the field. **Check again** looks once more.
+
 ### Dictation
 
 The field works with the Dictation of macOS. In a browser with speech
 recognition there is a **Dictate** button, too. It adds what you say to the
-instruction, where you can edit it, and never previews or sends anything. It
-stops when you click **Stop**, preview, switch tabs or hide the page.
+instruction, where you can edit it, and never previews or sends anything. Click
+**Stop** and review the text before you preview it. Until then you cannot preview
+or send, and a draft from before needs a new preview. Switching tabs or hiding
+the page stops it at once.
 
 If the browser can recognize your language on this computer with what is
 installed, it does. Otherwise it may send the audio to its speech provider, such

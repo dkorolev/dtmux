@@ -320,8 +320,8 @@ let running = null;
 export function trackStatus(uid) {
   const t = tabs.get(uid);
   if (!t) return null;
-  const { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report, step } = t;
-  return { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report, step: step ?? null };
+  const { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report, step, choice } = t;
+  return { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report, step: step ?? null, choice: choice || null };
 }
 
 // A page made or saw a tracked tab: look at tmux now.
@@ -362,7 +362,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
   };
   const changed = (t) => {
     const latest = t.history.at(-1);
-    const sig = JSON.stringify([t.step, t.history.map((e) => e.span?.from), t.history.length, latest?.at, latest?.summary, t.report, t.state, t.summary, t.updatedAt, t.model, t.error, t.retryAt, t.recording, t.recordingStarting, t.recordingError, t.historyError, t.dir, t.command, t.cwd, Math.floor((t.lastOutputAt ?? 0) / 5000), t.machine, t.link && { ...t.link, at: Math.floor((t.link.at ?? 0) / 5000) }]);
+    const sig = JSON.stringify([t.choice, t.step, t.history.map((e) => e.span?.from), t.history.length, latest?.at, latest?.summary, t.report, t.state, t.summary, t.updatedAt, t.model, t.error, t.retryAt, t.recording, t.recordingStarting, t.recordingError, t.historyError, t.dir, t.command, t.cwd, Math.floor((t.lastOutputAt ?? 0) / 5000), t.machine, t.link && { ...t.link, at: Math.floor((t.link.at ?? 0) / 5000) }]);
     if (sig === t.sig) return;
     t.sig = sig;
     trackerEvents.emit('change', t.uid);
@@ -478,6 +478,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     t.step = known ? { ...known, rec: entry.rec } : null;
     // Only what the status line shows may have changed: the summary is as old.
     const same = t.state === update.state && t.summary === summary && t.model === model && JSON.stringify(workOf(t.report)) === JSON.stringify(workOf(report));
+    t.choice = ['session', 'item'].includes(update.choice) ? update.choice : null;
     Object.assign(t, told ? current(r.told) : { state: update.state, summary, report, updatedAt: same ? (t.updatedAt ?? at) : at, model }, { error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
     changed(t);
   }
@@ -706,7 +707,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     // Another machine took its place, or it has another address now.
     if (r && (r.host !== p.remote.host || (p.remote.address && r.address !== p.remote.address))) {
       dropRemote(uid);
-      Object.assign(t, { state: 'starting', summary: '', report: null, dir: null, link: null });
+      Object.assign(t, { choice: null, state: 'starting', summary: '', report: null, dir: null, link: null });
       r = null;
     }
     t.link ??= { state: 'connecting', at: null, error: null, retryAt: null };
@@ -822,7 +823,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     for (const uid of shown) {
       if (seen.has(uid)) continue;
       if (!tabs.has(uid)) tabs.set(uid, newTab(uid, store));
-      Object.assign(tabs.get(uid), { recording: false, recordingStarting: false, recordingError: null, step: null, state: 'ended', summary: 'The shell exited.', report: null, error: null, retryAt: null });
+      Object.assign(tabs.get(uid), { recording: false, recordingStarting: false, recordingError: null, step: null, choice: null, state: 'ended', summary: 'The shell exited.', report: null, error: null, retryAt: null });
     }
     for (const uid of [...tabs.keys()]) if (!shown.has(uid)) tabs.delete(uid);
     // First thing once a tab is there; not started for nobody.

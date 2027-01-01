@@ -2,12 +2,14 @@
 // both beside each other. Kept across a reload of the page.
 const OVERVIEWS = ['summary', 'split'];
 
-// `storage`: sessionStorage. `old`: the key that only had tabs with a summary.
+// `storage()`: sessionStorage, which a browser can refuse to even name. Then the
+// views are kept for as long as the page is open. `old`: the key that only had
+// tabs with a summary.
 export function makeTabViews(storage, key, old) {
   const tabs = new Map(); // long id -> { view, last }, `last` the overview it had
   const read = (name) => {
     try {
-      return JSON.parse(storage.getItem(name));
+      return JSON.parse(storage().getItem(name));
     } catch {
       return null;
     }
@@ -24,7 +26,7 @@ export function makeTabViews(storage, key, old) {
   function set(uid, view) {
     tabs.set(uid, { view, last: OVERVIEWS.includes(view) ? view : (tabs.get(uid)?.last ?? 'summary') });
     try {
-      storage.setItem(key, JSON.stringify(Object.fromEntries(tabs)));
+      storage().setItem(key, JSON.stringify(Object.fromEntries(tabs)));
     } catch {}
   }
   // The terminal, or the overview it had last: what a click on its header shows.

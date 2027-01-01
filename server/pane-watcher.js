@@ -8,7 +8,7 @@ import { unwrap } from './soft-wraps.js';
 import { withoutRecap, withoutOffered } from './screen-text.js';
 import { readRun } from './opencode-screen.js';
 import { agentMeta, chooseEvidence, compose, evidenceOf, isCrowded, isStatusLine, pickByRules, splitPanel, withMeta, workOf } from './agent-report.js';
-import { SUSPENDED, exitText, hintBefore, isGenuine, isSessionPicker, pickerRows, pickerText, startsAgent, typedIn, withoutIds } from './agent-exit.js';
+import { SUSPENDED, endsInKeys, exitText, hintBefore, isGenuine, isSessionPicker, pickerRows, pickerText, startsAgent, typedIn, withoutIds } from './agent-exit.js';
 import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
 
 const SHELL = /^-?(?:ba|da|fi|k|c|tc|z)?sh$/i;
@@ -351,7 +351,7 @@ function observe(tab, frame) {
   // A list of sessions is the titles of other work. It says only that one is to
   // be chosen, and a list that was closed says nothing.
   if (agent && !tab.pane.dead && isSessionPicker(frame.text.split('\n').slice(frame.above ?? 0), agent))
-    return { command, text: '', rules: { state: 'waiting', summary: pickerText(agent) }, certain: true, quoted: true, version: tab.version, needsModel: false, report: { agent } };
+    return { command, text: '', rules: { state: 'waiting', summary: pickerText(agent) }, certain: true, quoted: true, picker: true, version: tab.version, needsModel: false, report: { agent } };
   if (agent) frame = withoutLists(frame);
   if (SHELL.test(command) && !tab.pane.dead && !tab.running && tab.sample && (tab.sample.rules.state === 'idle' || !SHELL.test(tab.sample.command)))
     frame = { ...frame, text: withoutTyped(frame.text, tab.prompt) };
@@ -655,8 +655,11 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
 
   function publish(tab, update, about = tab.sample) {
     if (tab.cancel.signal.aborted) return;
+    // An agent that shows a list takes keys, and no message:
+    // 'session' to go back to, or some other 'item'.
+    update = { ...update, choice: tab.choice || undefined };
     const last = tab.last;
-    if (last && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt && JSON.stringify(last.report) === JSON.stringify(update.report)) return;
+    if (last && last.choice === update.choice && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt && JSON.stringify(last.report) === JSON.stringify(update.report)) return;
     // Which frame it is about, for a pane that says so with each.
     const source = update.source ?? about?.source;
     tab.last = source ? { ...update, source } : update;
@@ -682,12 +685,13 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       if (tab.cancel.signal.aborted || version !== tab.version) return;
       if (frame.wraps && agentOf(frame.command || tab.pane.command || '')) frame = inOnePiece(frame);
       const sample = { ...observe(tab, frame), source: frame.source, seenAt: Number.isFinite(frame.at) ? frame.at : now() };
+      tab.choice = !agentOf(sample.command) || tab.pane.dead ? null : sample.picker ? 'session' : endsInKeys(frame.text.split('\n').slice(frame.above ?? 0)) ? 'item' : null;
       const prev = tab.sample;
       const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;
       if (same && matter(prev) === matter(sample)) {
         // Only its status line can have changed: that needs no summary.
         Object.assign(prev, { meta: sample.meta, report: sample.report });
-        if (tab.last && sample.meta) publish(tab, { ...tab.last, report: withMeta(tab.last.report, sample.meta) });
+        if (tab.last) publish(tab, sample.meta ? { ...tab.last, report: withMeta(tab.last.report, sample.meta) } : tab.last);
         return;
       }
       if (sample.before) publish(tab, { state: 'idle', summary: sample.before, ...sample.ended, model: 'rules', event: true }, sample);
@@ -702,6 +706,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       tab.version++;
       dirty.add(tab);
       tab.captureAt = now() + 2000;
+      tab.choice = null;
       publish(tab, { state: 'unavailable', summary: 'Waiting for the terminal screen.', model: 'rules' }, null);
     } finally {
       tab.capturing = false;
