@@ -1,6 +1,25 @@
 // What on an agent's screen is no news: a recap it shows by itself, and the
 // commands it offers while one is typed.
 import { stripVTControlCharacters } from 'node:util';
+import { withoutIds } from './agent-exit.js';
+import { clean } from './watcher-ollama.js';
+
+// What opens an account is in no summary.
+const SECRETS = [
+  [/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*-----|$)/g, '[redacted]'],
+  [/^(?=.*[\d+/])[A-Za-z\d+/]{60,}={0,2}$/gm, '[redacted]'], // of a key whose start is out of sight
+  [/\b(?:Authorization|Cookie|Set-Cookie)["']?: *[^\n]+/gi, '[redacted]'],
+  [/([\w-]*(?:secret|token|passw(?:or)?d|passphrase|credential|(?:api|access|private)[_-]?key)[\w-]*["']?(?: *[:=] *|(?<=--[\w-]*) +))(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi, '$1[redacted]'],
+  [/\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*/g, '[redacted]'],
+  [/\b(?:[srp]k_(?:live|test)_|glpat-|npm_|AIza|hf_|ASIA)[\w-]{12,}/g, '[redacted]'],
+];
+
+// Any text on its way to a summary or a model.
+export function scrub(text) {
+  let out = withoutIds(text.split('\n')).join('\n');
+  for (const [pattern, by] of SECRETS) out = out.replace(pattern, by);
+  return clean(out);
+}
 
 // After a long pause Claude Code puts a line above its prompt by itself, about turns
 // that are long over:
