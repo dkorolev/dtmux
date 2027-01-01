@@ -619,11 +619,11 @@ async function reportOf(sample, options) {
   return { state: sample.rules.state, summary: said, report: { ...sample.meta, ...compose(picked, said) } };
 }
 
-// One look at a terminal, by the rules alone -> { state, said }. `said`: its
-// sentences.
+// One look at a terminal, by the rules alone -> { state, said, certain }. `said`:
+// its sentences.
 export function glance(command, rows) {
   const sample = observe({ pane: { command, dead: false }, version: 0 }, { command, text: rows.join('\n') });
-  return { state: sample.rules.state, said: [sample.before, sample.rules.summary].filter(Boolean) };
+  return { state: sample.rules.state, said: [sample.before, sample.rules.summary].filter(Boolean), certain: Boolean(sample.certain || sample.ran || sample.quoted || sample.atPrompt) };
 }
 
 async function recoverMarkers(tab) {

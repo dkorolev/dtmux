@@ -630,6 +630,26 @@ Plain requests are worked out on this computer. For the rest a model names an it
 or keys from a fixed set, and never a command. It can ask you a question instead.
 Titles of saved sessions are never sent to it, only how old they are.
 
+### Leave a coding agent
+
+In a tracked tab on this computer, say "leave Claude Code and go back to the
+shell", "exit the agent" or "quit Codex", or type `/exit`. dtmux works this out
+itself. The words are never sent to the agent as a message, nor to a model.
+
+- **At an empty prompt** the preview is to type `/exit` and press Enter. dtmux
+  presses Enter only once the agent lists `/exit` as a command.
+- **While the agent works**, or shows no prompt, the preview is Ctrl+C, up to
+  twice. The second one is pressed only if the same agent is still open. Say
+  "force quit Claude Code" to choose this yourself. Typing `/exit` never turns into
+  Ctrl+C.
+- **With unsent text or an open question** nothing is pressed, and dtmux says what
+  is in the way.
+
+dtmux checks the tab, the terminal and the agent's process before each key, so no key
+is meant for the shell that comes back. It says that the agent exited only after its
+process is gone. Otherwise it says that the agent is still open or that it does
+not know, and does nothing more by itself.
+
 ### Dictation
 
 The field works with the Dictation of macOS. In a browser with speech
