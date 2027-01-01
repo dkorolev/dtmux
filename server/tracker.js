@@ -48,6 +48,8 @@ const REC_FORMAT = `#{${REC_OPTION}}`;
 // whatever finished in it.
 export const STATES = ['starting', 'working', 'waiting', 'idle', 'error', 'logged-out', 'unavailable', 'ended'];
 const TICK_MS = 1000;
+const WRITTEN_WAIT_MS = 25; // for the recorder to write what the screen shows already
+const WRITTEN_TRIES = 8;
 const LIST_EVERY = 2; // ticks between looks at tmux
 const STARTING_TICK_MS = 150; // while a recorder is starting
 const START_MS = 10_000; // a recorder with no file by then has failed
@@ -812,7 +814,25 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
         active: p.active,
         dead: p.dead,
         recordingDir: dir,
-        capture: (opts) => capture(p.paneId, opts),
+        // The output that made a screen is read right after the screen was looked
+        // at, so that a step ends with its own output and not with that of the one
+        // before. The recorder can be a moment behind the screen: a screen that
+        // changed with nothing written is waited for, briefly. It counts as seen
+        // once that is known.
+        capture: async (opts) => {
+          const frame = await capture(p.paneId, opts);
+          const f = followed.get(p.rec);
+          if (!f?.tail) return frame;
+          const read = () => readOutput(p.rec, f).catch(() => 0);
+          let bytes = await read();
+          const changed = f.shown !== undefined && f.shown !== frame.text;
+          for (let tries = 0; !bytes && changed && tries < WRITTEN_TRIES && !closed; tries++) {
+            await new Promise((r) => setTimeout(r, WRITTEN_WAIT_MS));
+            bytes = await read();
+          }
+          f.shown = frame.text;
+          return { ...frame, at: Date.now() };
+        },
         readRecent: (opts) => readRecent(dir, opts),
       });
     }
@@ -841,16 +861,17 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     }
   }
 
-  async function follow() {
-    for (const [key, f] of [...followed]) {
-      if (f.remote) continue; // it comes by itself
+  // What was written to a local recording since it was last read: how many bytes.
+  // One at a time for each, as it is also read when its screen is looked at.
+  function readOutput(key, f) {
+    const read = async () => {
       let got;
       try {
         got = await f.tail.read();
       } catch {
-        continue; // rotated away between listing and reading
+        return 0; // rotated away between listing and reading
       }
-      if (closed || !got.bytes || !followed.has(key)) continue;
+      if (closed || !got.bytes || followed.get(key) !== f) return 0;
       const at = Date.now();
       const t = tabs.get(f.uid);
       if (t) {
@@ -859,7 +880,13 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
         changed(t);
       }
       if (watcher) guard('activity', () => watcher.activity(key, { at, bytes: got.bytes, events: f.scanner.feed(got.data) }));
-    }
+      return got.bytes;
+    };
+    f.reading = (f.reading ?? Promise.resolve()).then(read, read);
+    return f.reading;
+  }
+  async function follow() {
+    for (const [key, f] of [...followed]) if (!f.remote) await readOutput(key, f); // a remote one comes by itself
   }
 
   async function tick(force) {
