@@ -384,6 +384,11 @@ reach it. Idle means that nothing is running and the tab can take its next
 command or request, whatever finished before. Recognition may be imperfect, so
 check the terminal before you rely on a state or summary.
 
+Commands and their output are shown as code. Models are asked to put them in
+single backticks, and dtmux recognizes the wording of its fixed rules, also in
+older summaries. Everything else in a summary is plain text, so links and other
+Markdown stay as they are. Stored summaries are not changed.
+
 ### Coding agents
 
 For a coding agent, such as Claude Code or Codex, the summary is a short report
@@ -655,6 +660,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/remote-mirror.js`  | the copy of it on this computer                      |
 | `server/agent-report.js`   | reads a coding agent's report, model and quota       |
 | `public/tab-history.js`    | folds repeated summaries                             |
+| `public/inline-code.js`    | shows commands and output in a summary as code       |
 | `server/agent-exit.js`     | tells how a coding agent's session ended             |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |

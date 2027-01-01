@@ -20,6 +20,7 @@ const SYSTEM = [
   'working = something is running now. idle = nothing is running, and it is ready for the next command or request.',
   'waiting = a question or approval on the screen has no answer yet. Being ready for new instructions is idle, not waiting.',
   'error = the latest action failed. logged-out = sign-in required or session expired.',
+  'Put single backticks around commands and their output in the summary.',
 ].join('\n');
 
 // Why there is no answer. `code`:
@@ -258,7 +259,7 @@ export async function summarizeScreen({ text, command = '', hint = '', state: kn
   });
   const { state, summary } = reply ?? {};
   if (!STATES.includes(state) || typeof summary !== 'string') throw new ModelError('malformed');
-  const line = concise(summary);
+  const line = concise(summary.replace(/`{2,}/g, '`'));
   if (!/\p{L}{2}/u.test(line)) throw new ModelError('malformed');
   return { state, summary: line };
 }

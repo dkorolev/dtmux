@@ -7,6 +7,7 @@
 // by xterm.js for whatever the program asked for (Shift+Enter included). The
 // tmux prefix key is the exception: prefix sequences go through tmux's own
 // key bindings, so splits, new windows and the rest keep working.
+import { withoutTicks } from './inline-code.js';
 import { createTerminal, leaveQueriesToTmux, base64ToBytes, socketUrl, DEFAULT_TEXT_SIZE, TEXT_SIZE_MIN, TEXT_SIZE_MAX, textSize, saveTextSize } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
 import { makePanels } from './panels.js';
@@ -1159,7 +1160,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       const status = tracking.get(w.uid);
       lines.push('', `Tracked · ${recordingText(status)}`);
       if (isStale(status)) lines.push(linkText(status));
-      if (status) lines.push(`${isStale(status) ? 'Before that: ' : ''}${stateWord(status.state)}${status.summary ? `: ${status.summary}` : ''}`);
+      if (status) lines.push(`${isStale(status) ? 'Before that: ' : ''}${stateWord(status.state)}${status.summary ? `: ${withoutTicks(status.summary, { rules: status.model === 'rules' })}` : ''}`);
       const other = showsSummary(w) ? 'terminal' : 'summary';
       lines.push('', w.active ? `Drag to reorder · click for the ${other} · right-click for more` : `Drag to reorder · right-click for the ${other} and more`);
     } else lines.push('', 'Drag to reorder · right-click for more');

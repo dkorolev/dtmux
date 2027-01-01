@@ -1,6 +1,8 @@
 // A tracked tab seen as a summary instead of its terminal: what state it is
 // in, what it is doing, and what it did before (see server/tracker.js).
-// Everything shown comes from a terminal or a model, so it is only ever text.
+// Everything shown comes from a terminal or a model, so it is only ever text,
+// with commands and their output set as code (see inline-code.js).
+import { putText } from './inline-code.js';
 import { groupHistory } from './tab-history.js';
 
 const STATE_WORDS = {
@@ -182,6 +184,9 @@ function arrange(parent, wanted) {
   wanted.forEach((e, i) => parent.children[i] !== e && parent.insertBefore(e, parent.children[i] ?? null));
 }
 
+// Fixed rules say a command and its output in set phrases, without backticks.
+const byRules = (e) => ({ rules: e?.model === 'rules' });
+
 // One thing in the history, with its other wordings folded away. `first`: when
 // it was first said, which stays while it is said again.
 const DETAIL = { done: 'Done', decisions: 'Decision', open: 'Still open' };
@@ -204,14 +209,18 @@ function historyRow({ first, state }) {
     is: (h) => h.first === first && h.state === state,
     update(h) {
       time.set(h.at);
-      put(text, h.summary);
-      const details = [...Object.keys(DETAIL).flatMap((k) => (h.report?.[k] ?? []).map((line) => `${DETAIL[k]}: ${line}`)), ...h.variants.map((v) => v.summary)];
+      putText(text, h.summary, byRules(h));
+      const details = [...Object.keys(DETAIL).flatMap((k) => (h.report?.[k] ?? []).map((line) => [`${DETAIL[k]}: ${line}`])), ...h.variants.map((v) => [v.summary, byRules(v)])];
       more.hidden = h.count < 2 && !details.length;
       put(count, h.count > 1 ? `seen ${h.count} times` : 'details');
-      const lines = more.hidden ? [] : details.length ? details : ['Always in the same words.'];
+      const lines = more.hidden ? [] : details.length ? details : [['Always in the same words.']];
       if (JSON.stringify(lines) === shown) return;
       shown = JSON.stringify(lines);
-      arrange(others, lines.map((line) => el('li', '', line)));
+      arrange(others, lines.map(([line, how]) => {
+        const item = el('li');
+        putText(item, line, how);
+        return item;
+      }));
     },
   };
 }
@@ -291,7 +300,7 @@ export function makeTabSummary({ onTerminal, onMenu }) {
     const at = MACHINE_WORDS[status?.machine?.state] ?? 'Not connected';
     set(state, isStale(status) ? `${at}${status.link?.at && s !== 'ended' ? ` · was: ${stateWord(s)}` : ''}` : `${stateWord(s)}${status?.machine?.watched ? ` · ${at}` : ''}`);
     set(name, title);
-    set(summary, status?.summary || (s === 'unavailable' ? 'No summary is available. The recording goes on.' : 'No summary yet.'));
+    putText(summary, status?.summary || (s === 'unavailable' ? 'No summary is available. The recording goes on.' : 'No summary yet.'), byRules(status));
     set(command, status?.command);
     set(cwd, status?.cwd);
     set(source, sourceText(status?.model));
@@ -303,7 +312,11 @@ export function makeTabSummary({ onTerminal, onMenu }) {
       reportSig = JSON.stringify(lines);
       arrange(report, lines.map(([label, said]) => {
         const row = el('div');
-        row.append(el('dt', '', label), ...said.map((text) => el('dd', '', text)));
+        row.append(el('dt', '', label), ...said.map((text) => {
+          const line = el('dd');
+          putText(line, text);
+          return line;
+        }));
         return row;
       }));
     }

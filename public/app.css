@@ -1440,6 +1440,20 @@ body {
   line-height: 1.45;
   white-space: pre-line;
 }
+/* A command or its output. The tint follows the color of the text around it. */
+.tab-summary code {
+  padding: 0.08em 0.35em;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  user-select: text;
+}
 .tab-summary .facts {
   display: flex;
   flex-wrap: wrap;

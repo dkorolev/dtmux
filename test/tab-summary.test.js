@@ -18,6 +18,7 @@ class FakeElement {
   set textContent(text) { for (const c of [...this.children]) c.remove(); this.own = String(text); }
   set innerHTML(_) { throw new Error('text only'); }
   append(...nodes) { for (const n of nodes) this.insertBefore(n, null); }
+  replaceChildren(...nodes) { for (const c of [...this.children]) c.remove(); this.own = ''; this.append(...nodes); }
   insertBefore(n, before) {
     n.remove();
     n.parentElement = this;
@@ -39,7 +40,7 @@ class FakeElement {
     return e;
   }
 }
-globalThis.document = { activeElement: null, createElement: (tag) => new FakeElement(tag) };
+globalThis.document = { activeElement: null, createElement: (tag) => new FakeElement(tag), createTextNode: (text) => Object.assign(new FakeElement('#text'), { own: String(text) }) };
 
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5); // 12:04:05 in Tokyo
 const entry = (secondsAgo, summary, state = 'working') => ({ at: NOW - secondsAgo * 1000, state, summary, model: 'rules' });
