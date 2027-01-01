@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { RECORDINGS_DIR } from './paths.js';
 import { SummaryLog, readTail } from './summary-store.js';
@@ -219,6 +220,9 @@ export function addToHistory(history, entry) {
 const GAP = 'Part of the recording was lost before it could be copied from the machine.';
 const isGap = (e) => e.state === 'unavailable' && e.summary === GAP;
 
+// Which screen of a recording a summary is of, without keeping what it shows.
+const screenOf = (rec, { command, text }) => createHash('sha256').update(JSON.stringify([rec, command, text])).digest('hex').slice(0, 32);
+
 // The page's history of one tab, oldest first. All of it is in the store.
 export const readHistory = (uid) => readTail(RECORDINGS_DIR, uid, 1000)
   .map(({ at, state, summary, model, moment }) => ({ at, state, summary: summary.slice(0, 240), model, ...(moment ? { moment } : {}) }))
@@ -303,8 +307,8 @@ function newTab(uid, store) {
   // That a recording ended, or has a gap, says nothing about what runs now.
   const past = history.findLast((e) => !isGap(e));
   const last = STATES.includes(past?.state) && past.state !== 'ended' ? past : null;
-  // `stored`: the last summary written.
-  return { uid, stored: readTail(RECORDINGS_DIR, uid, 1)[0], historyError: store?.errorOf(uid) ?? null, state: last?.state ?? 'starting', summary: last?.summary ?? '', updatedAt: last?.at ?? null, model: last?.model ?? null, error: null, retryAt: null, history, recording: false, recordingStarting: true, recordingError: null, dir: null, command: '', cwd: '', lastOutputAt: null, link: null, machine: null, sig: '' };
+  // `stored`: the last summary written, other than of a gap.
+  return { uid, stored: readTail(RECORDINGS_DIR, uid, 50).findLast((e) => !isGap(e)), historyError: store?.errorOf(uid) ?? null, state: last?.state ?? 'starting', summary: last?.summary ?? '', updatedAt: last?.at ?? null, model: last?.model ?? null, error: null, retryAt: null, history, recording: false, recordingStarting: true, recordingError: null, dir: null, command: '', cwd: '', lastOutputAt: null, link: null, machine: null, sig: '' };
 }
 
 const short = (s, n) => String(s ?? '').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ').trim().slice(0, n);
@@ -381,19 +385,31 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1] };
     // What came before is told first, although it is known later.
     const r = remotes.get(t.uid);
+    const told = Boolean(r && !r.catching && isTold(r, entry));
     if (r?.catching) r.held = [...r.held, entry].slice(-20);
-    else keep(t, entry);
-    Object.assign(t, { state: update.state, summary, updatedAt: at, model, error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
+    else if (!told) keep(t, entry);
+    Object.assign(t, told ? current(r.told) : { state: update.state, summary, updatedAt: at, model }, { error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
     changed(t);
   }
+
+  // `told`: the summary of the last moment of the past, with its `screen`. What
+  // the screen shows now can be just that, and is not told twice, also by a later
+  // daemon. It can come before or after the past is told. Output since then is
+  // something new, also when it looks the same. Both times are the machine's.
+  const shows = (r, m) => r.rec === m.rec && r.screen === m.screen && !(r.frame?.output > m.seen);
+  const isTold = (r, entry) => Boolean(r.told && shows(r, r.told) && entry.state === r.told.state);
+  // It says more than a look at the same screen without it, so it stays.
+  const current = ({ state, summary, at, model }) => ({ state, summary: summary.slice(0, 240), updatedAt: at, model });
 
   // A tracked remote tab. `catching`: summaries of what happened before this
   // connection still to be written; until then, those of now are `held`.
   function followRemote(uid, p) {
     const r = {
       pane: p, host: p.remote.host, address: p.remote.address, connecting: p.connecting,
-      rec: null, frame: null, live: false, catching: false, pending: [], queued: new Map(), held: [], fresh: [], seen: 0, abort: new AbortController(),
+      rec: null, frame: null, live: false, catching: false, pending: [], queued: new Map(), held: [], told: null, screen: null, fresh: [], seen: 0, abort: new AbortController(),
     };
+    const { stored } = tabs.get(uid);
+    if (stored?.screen) r.told = stored;
     const t = () => (remotes.get(uid) === r && !closed ? tabs.get(uid) : null);
     const key = () => `${uid}/${r.rec}`;
     r.follow = new RemoteFollow({
@@ -432,6 +448,8 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
           if (rec && !r.catching) endBefore(tab, rec); // else once the past is told
         }
         r.frame = { ...(r.frame ?? {}), ...frame };
+        r.screen = rec && typeof r.frame.text === 'string' ? screenOf(rec, r.frame) : null;
+        if (!r.catching && r.told && !shows(r, r.told)) r.told = null;
         const first = !r.live;
         r.live = true;
         if (frame.outputAt) tab.lastOutputAt = frame.outputAt;
@@ -482,12 +500,12 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
 
   // One batch after another, then what is on the screen now.
   async function tellPast(uid, r) {
-    let last = null;
+    let { told } = r;
     while (r.pending.length && !r.abort.signal.aborted && !closed) {
       const { rec, moments, lost } = r.pending.shift();
-      last = moments.at(-1) ?? last;
       try {
-        await catchUp(uid, r, rec, moments, lost);
+        const last = await catchUp(uid, r, rec, moments, lost);
+        if (moments.length) told = last;
       } catch (err) {
         journal('tracker.catch-up.error', { error: errorInfo(err) });
       }
@@ -496,39 +514,47 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     const t = remotes.get(uid) === r && !closed ? tabs.get(uid) : null;
     if (!t) return;
     sayLink(t, r.pane, r);
-    // The screen now is the last of what was just told, or it is new.
-    const told = last && last.text === r.frame?.text && last.command === r.frame?.command;
-    for (const entry of r.held.splice(0)) if (!told || entry.state !== t.stored?.state) keep(t, entry);
+    r.told = told && r.live && !shows(r, told) ? null : told;
+    for (const entry of r.held.splice(0)) {
+      if (isTold(r, entry)) Object.assign(t, current(r.told));
+      else keep(t, entry);
+    }
     if (r.rec) endBefore(t, r.rec);
     changed(t);
   }
 
+  // Returns the summary of the last moment, if it got one.
   async function catchUp(uid, r, rec, moments, lost) {
     const { signal } = r.abort;
     const tab = () => (signal.aborted || closed ? null : tabs.get(uid));
+    const end = moments.at(-1);
+    let last = null;
     const put = (e) => {
       const t = tab();
       // In the order it happened, also where clocks disagree.
-      if (t) keep(t, { at: Math.max(e.at, t.stored?.at ?? 0), state: e.state, summary: short(e.summary, 4000), model: e.model, rec, ...(e.seq ? { moment: e.seq } : {}) });
+      const entry = { at: Math.max(e.at, t?.stored?.at ?? 0), state: e.state, summary: short(e.summary, 4000), model: e.model, rec, ...(e.seq ? { moment: e.seq } : {}), ...(end && e.seq === end.seq ? { screen: screenOf(rec, end), seen: end.seen } : {}) };
+      if (entry.screen) last = entry;
+      if (t) keep(t, entry);
       if (t) changed(t);
     };
     // Seen live and written, but the connection or dtmux went before that was
     // settled, so these moments come again. A moment is noted a little after
     // its screen came to rest. What is newer than the summary is new work.
     await store.flush();
-    if (!tab()) return;
+    if (!tab()) return null;
     const live = readTail(RECORDINGS_DIR, uid, 1000).filter((e) => e.rec === rec && !e.moment && !isGap(e));
     const skip = (entry) => live.some((e) => e.at >= entry.at - NOTED_MS && e.state === entry.state && [entry.summary, entry.sample.rules.summary].includes(e.summary));
     const before = tab().stored;
     if (lost) put({ at: moments[0]?.at ?? Date.now(), state: 'unavailable', summary: GAP, model: 'rules' });
     // What was so before the gap and still is, is not news after it.
     if (lost && before?.rec === rec && tab()) tabs.get(uid).stored = { ...before, at: tabs.get(uid).stored.at };
-    if (!moments.length) return;
+    if (!moments.length) return null;
     journal('tracker.catch-up', { uid, rec, moments: moments.length, lost });
     if (watcher?.summarizePast) await watcher.summarizePast(moments, put, { signal, skip });
-    if (!tab()) return;
+    if (!tab()) return null;
     await store.flush();
-    if (tab() && !store.errorOf(uid)) r.follow.done(rec, moments.at(-1).seq);
+    if (tab() && !store.errorOf(uid)) r.follow.done(rec, end.seq);
+    return last;
   }
 
   function showRemote(t, r) {

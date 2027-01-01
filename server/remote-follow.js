@@ -226,8 +226,9 @@ export class RemoteFollow {
     if (!s.recs.has(m.rec)) throw new BadData('an unknown recording');
     const mirror = this.mirrors.get(m.rec);
     const at = (ms) => (Number.isFinite(ms) ? Math.min(now, Math.round(ms + s.skew)) : now);
+    // `seen` and `output`: on its own clock, to compare over connections.
     const frame = () => ({
-      at: at(m.at), command: text(m.command, 200), cwd: text(m.cwd, 1000), title: text(m.title, 200),
+      at: at(m.at), seen: count(m.at, 8.64e15), command: text(m.command, 200), cwd: text(m.cwd, 1000), title: text(m.title, 200),
       cols: count(m.cols, 9999), rows: count(m.rows, 9999), alternate: m.alternate === true, dead: m.dead === true, text: text(m.text, 8000),
     });
     if (m.t === 'moment') {
@@ -245,7 +246,7 @@ export class RemoteFollow {
       this.onCatchUp(m.rec, { moments, lost: moments.length > 0 && (s.lost || gap) });
     } else if (m.t === 'now') {
       const shown = typeof m.text === 'string' ? frame() : null;
-      this.onNow(m.rec, { ...shown, dead: m.dead === true, gone: m.gone === true, recording: m.recording === true, error: m.error ? text(m.error, 200) : null, outputAt: Number.isFinite(m.output) ? at(m.output) : null });
+      this.onNow(m.rec, { ...shown, dead: m.dead === true, gone: m.gone === true, recording: m.recording === true, error: m.error ? text(m.error, 200) : null, outputAt: Number.isFinite(m.output) ? at(m.output) : null, output: count(m.output, 8.64e15) });
     } else if (m.t === 'data') {
       const output = mirror.append(m.n, m.off, Buffer.from(text(m.b64, MAX_MESSAGE), 'base64'));
       // Told once what comes after it is here: until then, every connection

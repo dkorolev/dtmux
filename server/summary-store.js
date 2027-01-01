@@ -1,10 +1,12 @@
 // Every summary of every tracked tab, kept for good.
 //
-//   ~/.dtmux/recordings/<dtmux ID>/summaries.jsonl  { at, state, summary, model, rec? }
+//   ~/.dtmux/recordings/<dtmux ID>/summaries.jsonl  { at, state, summary, model, rec?, moment?, screen?, seen? }
 //
 // The daemon appends and nothing rewrites or deletes: not a rotated or pruned
 // recording, not a closed or forgotten tab. `model` is "rules" or the model
 // that wrote the text; `rec` names the recording beside the file.
+// `moment` numbers what a remote machine noted, `screen` is a hash of it
+// and `seen` its time, in ms on that machine's clock.
 import fs from 'node:fs';
 import path from 'node:path';
 
