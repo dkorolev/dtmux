@@ -552,6 +552,7 @@ dtmux tabs                          # the open tabs, their terminals and IDs
 dtmux tab status @3                 # what each terminal of a tab is doing
 dtmux tab screen %5                 # the text of one terminal, secrets masked
 dtmux tab recap %5                  # what happened there, by two local models
+dtmux tab recap %5 --final          # and one recap from those two, by a hosted model
 dtmux tab view @3 split             # or terminal, or summary
 dtmux tab ask @3 "run the tests"    # a preview, and then your yes
 dtmux tab send @3 "make test"       # the same for one exact line
@@ -578,6 +579,23 @@ ollama pull qwen3.5:4b
 
 `DTMUX_RECAP_MODELS` names other local models, separated by commas. A recap
 takes 15 to 45 seconds.
+
+With `--final`, a hosted model writes one recap from those two and says where
+they disagree. This is the only part that leaves the computer, and only when you
+ask for it. The hosted model gets the two recaps and what dtmux says the terminal
+is doing. It gets no line of the terminal. The recaps have lost their secrets by
+then and are cleaned once more.
+
+```bash
+dtmux tab recap %5 --final
+```
+
+The model is `deepseek-v4.1-flash-fast` of [OpenCode Go](https://opencode.ai), or
+the one that `DTMUX_RECAP_FINAL_MODEL` names. dtmux first asks the service whether
+the model trains on requests or keeps them, and sends nothing unless it says no
+to both. The key is `OPENCODE_GO_API_KEY` in the environment, else the line of
+that name in `~/.env` or in the file that `DTMUX_ENV_FILE` names. dtmux reads no
+other line of that file and writes the key nowhere.
 
 `dtmux tab view` works for tracked tabs, also with no page open. An open page
 follows within about a second. What you typed as an instruction stays, and a line
@@ -997,6 +1015,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/mcp.js`            | `dtmux mcp`, stored summaries for an MCP client      |
 | `server/tab-commands.js`   | `dtmux tabs` and `dtmux tab`, tabs from a terminal   |
 | `server/session-recap.js`  | `dtmux tab recap`, a terminal told by two models     |
+| `server/recap-final.js`    | `--final`, one recap from the two by a hosted model  |
 | `server/tab-view.js`       | which view a tracked tab shows, kept in tmux         |
 | `server/mcp-control.js`    | `dtmux mcp --control`, one tab to read and operate   |
 | `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
