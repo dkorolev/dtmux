@@ -132,6 +132,63 @@ export function exitText({ agent, resume, disconnected }) {
   return `${agent} exited.${resume ? ' You can resume the session.' : ''}`;
 }
 
+// "Resume the coding agent", and nothing more or else: -> { agent } with the
+// one it names, or null for any. Not a request like that: undefined.
+// It may say that this one just ended, which is the one meant anyway.
+const OVER = '(?:terminated|ended|closed|exited|stopped|quit|finished|left|disconnected|interrupted|killed|crashed)';
+const THAT_ENDED = `(?: (?:(?:that|which) )?(?:(?:was |has |has been |had |got )?(?:just |recently )?(?:been )?${OVER}|(?:i|we)(?:['’]ve| have| had)? ?(?:just |recently )?${OVER})(?: (?:just now|a moment ago))?)?`;
+const ASKED = new RegExp(
+  '^(?:please |(?:can|could) you (?:please )?)?(?:resume|continue|reopen|go back to|return to) ' +
+  `(?:(?:the|my|this|that|last|latest|previous|recent|coding|(?:(?:just|recently)[ -])?${OVER}) )*` +
+  "(?:(claude(?: code)?|codex|cursor(?: agent)?)(?:['’]s)?(?: (?:coding )?(?:agent|session|conversation|cli))?|(?:ai )?agent(?:['’]s)?(?: session| conversation)?|session|conversation)" +
+  `${THAT_ENDED}(?: (?:again|now|here|please|in this tab|where (?:i|we|it) left off))*[ .!?]*$`, 'i');
+export function resumeAsked(instruction) {
+  const m = ASKED.exec(instruction.trim().replace(/\s+/g, ' '));
+  if (!m) return undefined;
+  const name = m[1]?.toLowerCase();
+  return { agent: !name ? null : name.startsWith('claude') ? 'Claude Code' : name === 'codex' ? 'Codex' : 'Cursor Agent' };
+}
+
+// The hints on a screen, the newest first: { agent, start, end, session }.
+// `lines` ends before the empty prompt.
+function hintsIn(lines, prompt) {
+  const found = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!HEADERS.some(([re]) => re.test(lines[i]))) continue;
+    let best = null;
+    for (let end = i + 1; end <= Math.min(lines.length, i + 1 + MOST_LINES) && !best?.session; end++) {
+      const hint = hintBefore(lines, end);
+      if (hint?.start === i) best = { ...hint, end, session: sessionOf(hint) };
+    }
+    if (best) found.push({ ...best, genuine: isGenuine(best, lines, prompt) });
+  }
+  return found;
+}
+
+// The command that resumes the agent that was in this shell last, or the last
+// `wanted` one -> { input, exit }: its line, and that it exited, in words. Null
+// when the screen does not say which.
+export function resumeFrom(lines, prompt, wanted) {
+  for (const hint of hintsIn(lines, prompt)) {
+    if (!hint.genuine || (wanted && hint.agent !== wanted)) continue;
+    // Another was started since, or the hint is from a machine that was left.
+    const since = lines.slice(hint.end);
+    const other = since.some((line) => {
+      const agent = startsAgent(typedIn([line], prompt)?.command ?? '');
+      return (agent && (!wanted || agent === wanted)) || /^Connection to \S+ closed\b/.test(line);
+    });
+    return other || !hint.session ? null : { input: hint.session.input, exit: exitText({ agent: hint.agent, disconnected: false }) };
+  }
+  return null;
+}
+
+// The screen with each hint in words that name no session.
+export function withoutHints(lines, prompt) {
+  const out = [...lines];
+  for (const { agent, start, end } of hintsIn(lines, prompt)) out.splice(start, end - start, `[${agent} exited. Its session can be resumed.]`);
+  return out;
+}
+
 // Claude Code's list of sessions to resume, by its controls: the title, the
 // search field right under it, and the keys below it. A narrow terminal wraps
 // those within words, so they are compared without any spaces.

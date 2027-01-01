@@ -1,10 +1,15 @@
 // What on an agent's screen is no news: a recap it shows by itself, and the
 // commands it offers while one is typed.
 import { stripVTControlCharacters } from 'node:util';
-import { withoutIds } from './agent-exit.js';
+import { withoutHints, withoutIds } from './agent-exit.js';
 import { clean } from './watcher-ollama.js';
 
-// What opens an account is in no summary.
+// What a terminal shows, for the model: the latest of it, and nothing that
+// opens an account or a session.
+export const RECENT = 30; // lines above the screen, which can be a phone's
+const MAX_LINES = 40;
+const MAX_BYTES = 3000; // with the rest of the prompt well within its context
+// What opens an account is in no summary and no prompt.
 const SECRETS = [
   [/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*-----|$)/g, '[redacted]'],
   [/^(?=.*[\d+/])[A-Za-z\d+/]{60,}={0,2}$/gm, '[redacted]'], // of a key whose start is out of sight
@@ -71,4 +76,29 @@ export function withoutOffered(rows) {
   const at = plain.findLastIndex((row) => /^[›❯]\s*\/\S*$/.test(row));
   const found = at < 0 ? null : offeredCommands(plain, at);
   return found ? rows.map((row, i) => (i >= found.from && i < found.to ? '' : row)) : rows;
+}
+
+// What sets the text of a terminal apart in a prompt cannot be closed by that text.
+export const withoutTags = (text) => text.replace(/<(?=\/?terminal\b)/gi, '‹');
+
+// The recent text of a terminal, as a model may see it.
+export function screenFor({ lines, prompt }, { maxLines = MAX_LINES, maxBytes = MAX_BYTES } = {}) {
+  const text = withoutTags(scrub(withoutHints(lines, prompt).join('\n')));
+  const kept = [];
+  let bytes = 0;
+  for (const line of text.split('\n').reverse()) {
+    const short = line.length > 400 ? line.slice(0, 400) + '…' : line;
+    bytes += Buffer.byteLength(short) + 1;
+    if (kept.length >= maxLines || bytes > maxBytes) break;
+    kept.unshift(short);
+  }
+  return kept.join('\n');
+}
+
+// Rows of a capture -> { lines, prompt }: what is above the empty prompt.
+export function recentOf(rows, agent) {
+  const lines = rows.map((row) => stripVTControlCharacters(row).trim().replace(/[ \t]+/g, ' ')).filter((line) => line && !/^[-─━═│]+$/.test(line));
+  const prompt = agent ? '' : (lines.at(-1) ?? '');
+  while (prompt && lines.at(-1) === prompt) lines.pop();
+  return { lines, prompt };
 }
