@@ -2,7 +2,7 @@
 // Runs inside a dtmux tab that lives on a remote machine: makes or finds the
 // machine, then ssh-es into its tmux, and back in when the connection drops.
 //
-//   dtmux-remote.js <remote> <host> [--new | --addr <address> [--up <secs>]]
+//   dtmux-remote.js <remote> <host> [--new | --addr <address> [--up <secs>]] [--tracked]
 //
 // <remote> names an entry of `remotes:` in ~/.dtmux.yaml (see
 // server/remote-config.js), <host> the machine; how machines of its kind are
@@ -25,7 +25,8 @@ import { kindOf, MUX_DIR, transient, deleteMachine, forgetMachine } from '../ser
 import { recordMachine } from '../server/machine-ledger.js';
 import { TMUX_BIN } from '../server/tmux-control.js';
 import { sshArgs, KNOWN_HOSTS, reconnectDelay } from '../server/remote-ssh.js';
-import { ENDED_MARKER, DEFAULT_ATTACH } from '../server/remote-config.js';
+import { ENDED_MARKER, DEFAULT_ATTACH, canTrack } from '../server/remote-config.js';
+import { INSTALL, installInput, trackedAttach } from '../server/remote-recording.js';
 import { shellQuote } from '../server/agent-resume.js';
 import { GATHER, parseGather, agentsFrom, restoreScript, writeCommand, TAKE_LOST, parseLost } from '../server/remote-agents.js';
 import { journal, errorInfo } from '../server/debug-journal.js';
@@ -61,17 +62,28 @@ function waitingForConnection(waiting) {
   tmux('set-option', '-p', '@dtmux_connecting', waiting ? '1' : '0');
 }
 
-async function interactive(read) {
+// What this tab is at, for its summary, see server/readiness.js.
+let stage = null;
+function at(next) {
+  const before = stage;
+  if (next !== stage) tmux('set-option', '-p', '@dtmux_stage', (stage = next));
+  return before;
+}
+
+async function interactive(read, asks = 'question') {
   waitingForConnection(false);
+  const before = at(asks);
   try {
     return await read();
   } finally {
+    at(before);
     waitingForConnection(true);
   }
 }
 
 async function main() {
   waitingForConnection(true);
+  at('machine');
   if (!name || !host) throw new Error('usage: dtmux-remote.js <remote> <host> [--new | --addr <address> [--up <secs>]]');
   journal('remote.helper.start', { remote: name, host, pane: process.env.TMUX_PANE ?? null, mayCreate, hasAddr: Boolean(flag('--addr')) });
   remote = loadConfig().remotes?.[name];
@@ -114,16 +126,19 @@ const controller = () => (kind.ask ? 'its controller' : `the controller (${remot
 // Make or find the machine: { address, upSince, fresh } (fresh: just made),
 // or null when you chose to close the tab instead of making a new one.
 async function settle() {
+  at('machine');
   const found = await waiting(kind.lookup(remote, host, say), (secs) =>
     say(`Still waiting for the controller to answer (${secs}s; its first ssh login can take a while)…`, '2'));
   if (found.address) return found;
   if (found.making) {
+    at('making');
     say(`${host} is being made; waiting for it…`);
     return found.making();
   }
   if (found.none && mayCreate) return askAndMake();
   warn(found.gone ?? `${host} is not there.`);
   const again = `Press Enter to make a new ${remote.label} ${kind.noun} (${kind.lifetime(remote)}), Esc to close this tab.`;
+  at('question');
   const choice = await askKey(again, ['\r', '\n', '\x1b']);
   if (choice === null || choice === '\x1b') return null;
   host = kind.newHost(remote);
@@ -157,6 +172,7 @@ async function waiting(promise, tell) {
 // recorded, then the helper exits.
 async function make(choice) {
   making = true;
+  at('making');
   const started = Date.now();
   journal('remote.helper.make.start', { remote: name, host, pane: process.env.TMUX_PANE ?? null });
   try {
@@ -229,6 +245,7 @@ async function connect(address, fresh, { probe = false } = {}) {
   const warnings = warnBeforeEnd(base);
   try {
     for (;;) {
+      at('connecting');
       if (!booting && (tries || !probe)) say(`ssh ${user}@${address}${remote.jump ? ` via ${remote.jump}` : ''}  (${remote.label} ${kind.noun} ${host})`);
       // Asked first, over the same shared connection; could not ask: ssh is
       // not getting through, so it is not tried a second time.
@@ -272,22 +289,28 @@ async function connect(address, fresh, { probe = false } = {}) {
         const learn = tmuxSince
           ? null
           : setTimeout(() => remoteTmuxStart(base).then((s) => s && (tmuxSince ??= s)), 5000);
+        const attach = flags.includes('--tracked') ? await recorded(base) : remote.attach;
         code = await new Promise((resolve) => {
           // The default remote tmux draws its screen on stdout. Until then a
           // control key from the page could be buffered for a shell nobody sees.
           const screen = remote.attach === DEFAULT_ATTACH;
-          if (!screen) waitingForConnection(false); // custom commands may silently wait for input
-          const child = spawn('ssh', ['-t', ...base, remote.attach], {
+          const joined = () => {
+            at('attached');
+            waitingForConnection(false);
+          };
+          if (!screen) joined(); // custom commands may silently wait for input
+          const child = spawn('ssh', ['-t', ...base, attach], {
             stdio: ['inherit', screen ? 'pipe' : 'inherit', 'inherit'],
           });
           if (screen) {
-            child.stdout.once('data', () => waitingForConnection(false));
+            child.stdout.once('data', joined);
             child.stdout.pipe(process.stdout, { end: false });
           }
           child.on('error', () => resolve(255));
           child.on('close', (c) => resolve(c ?? 255));
         });
         waitingForConnection(true);
+        at('connecting');
         clearTimeout(first);
         clearTimeout(learn);
         snapping?.stop();
@@ -347,7 +370,7 @@ async function connect(address, fresh, { probe = false } = {}) {
       }
       const wait = reconnectDelay(++fails);
       warn(`The connection dropped; connecting again in ${Math.round(wait / 1000)}s (Ctrl+C: other choices)…`);
-      if (await interactive(() => interruptibleSleep(wait))) {
+      if (await interactive(() => interruptibleSleep(wait), 'dropped')) {
         const next = await ended(`Not connected to ${remote.label} ${kind.noun} ${host}`);
         if (next === 'reconnect') {
           tries = 0;
@@ -361,6 +384,21 @@ async function connect(address, fresh, { probe = false } = {}) {
     clearInterval(keepAlive);
     warnings.forEach(clearTimeout);
   }
+}
+
+// The attach command of a tracked tab, its recorder put in place first. The
+// tab works without: then nothing is recorded, and it says so.
+async function recorded(base) {
+  if (!canTrack(remote)) {
+    warn(`This tab is not recorded: ${remote.label} has an attach command of its own.`);
+    return remote.attach;
+  }
+  const out = await sshOut(base, INSTALL, installInput(), 15000);
+  if (!out?.includes('installed')) {
+    journal('remote.helper.recorder', { remote: name, host, installed: false });
+    warn('Could not put the recorder in place on the machine; it is tried again when this tab reconnects.');
+  }
+  return trackedAttach();
 }
 
 const isOver = () => Date.now() > (kind.endOf?.(host) ?? Infinity);
@@ -511,11 +549,11 @@ async function offerLost(base, lost) {
 
 // Run `command` on the machine over the shared connection, `stdin` fed to it:
 // its stdout, or null when ssh could not get through (or it took too long).
-function sshOut(base, command, stdin = '') {
+function sshOut(base, command, stdin = '', timeoutMs = 30000) {
   return new Promise((resolve) => {
     let out = '';
     const child = spawn('ssh', ['-o', 'BatchMode=yes', ...base, command], { stdio: ['pipe', 'pipe', 'ignore'] });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.on('data', (d) => (out += d));
     child.stdin.on('error', () => {});
     child.stdin.end(stdin);
@@ -649,5 +687,6 @@ async function finish() {
 main().catch(async (err) => {
   journal('remote.helper.fatal', { remote: name, host, pane: process.env.TMUX_PANE ?? null, error: errorInfo(err) });
   warn(err.message);
+  at('failed');
   await finish();
 });

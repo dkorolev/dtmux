@@ -13,10 +13,35 @@ const STATE_WORDS = {
 };
 export const stateWord = (state) => STATE_WORDS[state] ?? 'Unknown';
 
+const MACHINE_WORDS = {
+  waiting_for_machine: 'Waiting for the machine', making: 'Making the machine', question: 'Waiting for a choice', connecting: 'Connecting', dropped: 'Connecting again',
+  catching_up: 'Catching up', starting_recorder: 'Waiting for the shell', recorder_problem: 'Not recording', shell_ended: 'Shell ended', ended: 'Session ended',
+};
+// A remote tab whose machine cannot be asked: what is known of it is old.
+// How far the machine is counts, also where there is a connection already.
+export const isStale = (status) => Boolean(status?.machine ? status.machine.state !== 'live' && !status.machine.watched : status?.link && !['live', 'catching-up'].includes(status.link.state));
+// One line on the connection to a remote tab's machine, '' for a local one.
+export function linkText(status, now = Date.now()) {
+  const link = status?.link;
+  // What it still waits for, or why it cannot go on. Nothing about it is guessed.
+  const { state, reason } = status?.machine ?? {};
+  if (state && state !== 'live' && !(['offline', 'connecting'].includes(state) && link && link.state !== 'live')) {
+    const old = !status.machine.watched && (status.summary || status.history?.length);
+    return `${reason}${old ? ' What is shown below is from before, and says nothing about now.' : ''}`;
+  }
+  if (!link || link.state === 'live') return '';
+  if (link.state === 'catching-up') return 'Catching up with what was recorded on the machine…';
+  const last = link.at ? ` Last heard from ${ago(link.at, now)}; what is shown is from then or before.` : '';
+  if (link.state === 'connecting' && !link.error) return `Connecting to the machine…${last}`;
+  const s = Math.max(0, Math.ceil((link.retryAt - now) / 1000));
+  return `Not connected. ${link.error ?? ''}${last}${link.retryAt ? ` Trying again${s ? ` in about ${s < 60 ? `${s}s` : `${Math.ceil(s / 60)}m`}` : ''}.` : ' Trying again now.'}`;
+}
+
 // What a tracked tab's header says besides its name: only what may want you.
 // That it is idle or working is in the summary.
 const TAB_BADGES = { waiting: 'Waiting', 'logged-out': 'Logged out', error: 'Failed' };
 export function tabBadge(status) {
+  if (isStale(status) && status.machine?.state !== 'recorder_problem') return null; // how it is now is not known
   if (status?.recordingError) return { kind: 'error', text: 'Not recording' };
   const text = TAB_BADGES[status?.state];
   return text ? { kind: status.state, text } : null;
@@ -35,6 +60,7 @@ export function flipsSummary(w, { active = true, asked = null, menu = false, now
 
 // A tracked tab's name for a screen reader: its state, and what its dot shows.
 export function tabLabel(name, live, status, summary = false) {
+  if (live && isStale(status)) return [name, 'tracked', MACHINE_WORDS[status.machine?.state]?.toLowerCase() ?? 'machine not connected', summary && 'showing its summary'].filter(Boolean).join(', ');
   if (!live) return `${name}, tracked, not running`;
   const rec = status?.recording ? 'recording' : !status || status.recordingStarting ? 'starting to record' : 'not recording';
   return [name, 'tracked', rec, status && stateWord(status.state), summary && 'showing its summary'].filter(Boolean).join(', ');
@@ -66,8 +92,12 @@ export function clockText(at = Date.now()) {
 // One line on the recording itself.
 export function recordingText(status) {
   if (!status) return 'Connecting to the recording…';
+  if (status.recordingError && status.machine?.state === 'recorder_problem') return `Not recording: ${status.recordingError}`;
+  if (status.machine && !status.link?.at) return 'Nothing is recorded yet.';
+  if (status.machine?.state === 'shell_ended') return 'The recorded shell has closed; its recording has ended.';
+  if (isStale(status)) return 'The recording goes on, on the machine, for as long as its shell is there.';
   if (status.recordingError) return `Not recording: ${status.recordingError}`;
-  if (status.recording) return 'Recording';
+  if (status.recording) return status.link ? 'Recording on the machine, copied to this computer' : 'Recording';
   if (status.recordingStarting) return 'Starting the recording…';
   return status.state === 'ended' ? 'The recorded shell has closed; its recording has ended.' : 'Not recording';
 }
@@ -217,8 +247,10 @@ export function makeTabSummary({ onTerminal, onMenu }) {
     const keepPlace = holdPlace();
     tick();
     const s = status?.state ?? 'starting';
-    if (state.dataset.state !== s) state.dataset.state = s;
-    set(state, stateWord(s));
+    const look = isStale(status) ? 'unavailable' : s;
+    if (state.dataset.state !== look) state.dataset.state = look;
+    const at = MACHINE_WORDS[status?.machine?.state] ?? 'Not connected';
+    set(state, isStale(status) ? `${at}${status.link?.at && s !== 'ended' ? ` · was: ${stateWord(s)}` : ''}` : `${stateWord(s)}${status?.machine?.watched ? ` · ${at}` : ''}`);
     set(name, title);
     set(summary, status?.summary || (s === 'unavailable' ? 'No summary is available. The recording goes on.' : 'No summary yet.'));
     set(command, status?.command);
@@ -226,7 +258,7 @@ export function makeTabSummary({ onTerminal, onMenu }) {
     set(source, !status?.model ? '' : `summarized by ${status.model === 'rules' ? 'fixed rules' : status.model}`);
     told.set(status?.updatedAt);
     output.set(status?.lastOutputAt);
-    set(problem, [status?.historyError && `Summaries are not being saved: ${status.historyError}`, modelText(status)].filter(Boolean).join('\n'));
+    set(problem, [linkText(status), status?.historyError && `Summaries are not being saved: ${status.historyError}`, modelText(status)].filter(Boolean).join('\n'));
     const past = [...(status?.history ?? [])].reverse();
     if (past[0]?.summary === status?.summary) past.shift(); // the one above
     // A row stays the same element for as long as it is listed, so what is new
