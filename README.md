@@ -358,9 +358,10 @@ notifications to itself, so there only the bell comes through.
 
 ## Tracked tabs
 
-A tracked tab is a local tab that dtmux records from its first byte and
-summarizes while it runs. To open one, right-click `+` and choose **New
-tracked tab**. This works from the idle page too.
+A tracked tab is a tab that dtmux records from its first byte and summarizes
+while it runs. To open a local one, right-click `+` and choose **New tracked
+tab**. This works from the idle page too. See below for tabs
+[on a remote machine](#tracked-tabs-on-a-remote-machine).
 
 A red dot marks the tab. The dot is hollow when nothing is being recorded.
 The tab's header also shows Waiting, Logged out or Failed when the tab may need
@@ -395,13 +396,57 @@ check the terminal before you rely on a state or summary.
   restart. It ends when the shell closes. Reopening a dotted tab starts a new
   recording in the same history of summaries.
 - Only the shell that the tab started with is recorded, even if you split the
-  tab. Ordinary, remote and watched tabs are never recorded.
+  tab. Ordinary and watched tabs are never recorded. A remote tab is recorded
+  only if you opened it as a [tracked one](#tracked-tabs-on-a-remote-machine).
 - Each recording keeps its newest 8 files. A new file starts after the write
   that takes the current one past 4 MiB, so files can be slightly larger.
 - Recordings of closed shells are deleted after 7 days. The oldest are deleted
   sooner if closed recordings take more than 2 GiB together.
 - Replay is best effort where files meet. Each later file starts with a
   picture of the screen, which can repeat a little of the output.
+
+### Tracked tabs on a remote machine
+
+A tab on a VM made by `vm-ctl` can be tracked too. Right-click `+` and choose
+**New tracked … VM…**, next to the ordinary choice. The cost, lifetime and
+confirmation are the same. The choice is there for remotes of the kind `vm-ctl`
+that use the default `attach` command. An ordinary tab never becomes a tracked
+one.
+
+The VM records its own terminal, so recording goes on while this computer is
+asleep, offline or turned off. When dtmux reaches the VM again, it copies what
+is missing and summarizes on this computer what happened in the meantime. The
+past comes first in the history, with the times at which it happened, and what
+is on the screen now comes last.
+
+- **What you see.** The summary says how far the VM is, such as Waiting for the
+  machine, Connecting or Catching up. A state such as Idle is shown as current
+  only while dtmux hears from the VM and its recorder runs. While the VM cannot
+  be reached, the summary says **Not connected** and when the VM was last heard
+  from, and the header shows no status. The last known summary stays visible.
+- **What is caught up with.** While it records, the VM also keeps the screen as
+  text when output comes to rest, another program starts, or the screen is
+  cleared, and now and then during long output. These are samples, so something
+  that was on the screen only briefly can be missed. One catch-up stores at most
+  40 summaries, and the local model words at most 12 of them. Fixed rules word
+  the rest, or all of them when the model is off.
+- **On the VM.** The files are in `~/.dtmux/tracked`, readable only by the VM's
+  user. Each recording keeps its newest 16 files of about 4 MiB and up to 4 MiB
+  of screen samples. They are deleted with the VM. If older output is gone
+  before it was copied, the history says that part of the recording was lost.
+- **On this computer.** The copies are in the tab's folder with the other
+  recordings and follow the same rules, but keep 16 files each. Summaries stay
+  after the VM is deleted.
+- **Reopening.** Disconnecting the tab stops the copying and not the recording.
+  Reopening it goes on with the same recording while its shell is still there. A
+  new shell or a new VM starts a new recording.
+- **Requirements.** The VM needs `python3`, which Ubuntu 24.04 includes. dtmux
+  sends its recorder over the tab's SSH connection. It opens no port, puts no key
+  or model on the VM, and never types into the terminal. If recording fails, the
+  tab still works and the summary says why.
+
+Recordings contain everything the terminal prints, including any secrets. They
+travel only over SSH, and summaries are made on this computer.
 
 ### Stored summaries
 
@@ -575,6 +620,11 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
 | `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
 | `server/cast-reader.js`    | reads those files while they are written             |
+| `server/remote-recorder.py` | records a tracked remote tab, on its machine         |
+| `server/remote-recording.js` | how that recorder gets there and is started        |
+| `server/readiness.js`      | how far the machine of a tracked remote tab is       |
+| `server/remote-follow.js`  | follows such a recording over SSH and catches up     |
+| `server/remote-mirror.js`  | the copy of it on this computer                      |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |

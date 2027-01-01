@@ -135,6 +135,8 @@ for (const name of ['pty.node', 'spawn-helper']) {
   if (!fs.existsSync(file)) die(`node-pty has no ${platform}-${arch} ${name}`);
   assets[`pty/prebuilds/${platform}-${arch}/${name}`] = file;
 }
+// Sent to the machines of tracked remote tabs (server/remote-recording.js).
+assets['server/remote-recorder.py'] = path.join(root, 'server', 'remote-recorder.py');
 const commitFile = path.join(dist, 'commit.txt');
 fs.writeFileSync(commitFile, `${commit()}\n`);
 assets['meta/commit'] = commitFile;

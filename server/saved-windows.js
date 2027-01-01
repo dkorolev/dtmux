@@ -13,7 +13,7 @@
 // `branch`: the git branch `dir` was on. `agent`: { name, command }, the coding
 // agent that ran there and the command that resumes it (see agent-close.js).
 // `remote`: { name, host, address?, upSince? }, for a tab on a remote VM (see remotes.js).
-// `tracked`: a tracked local tab (see tracker.js); `trackedPane`, which of its
+// `tracked`: a tracked tab (see tracker.js, remote-recording.js); `trackedPane`, which of its
 // panes is the recorded one, when not the first.
 // `panes`, `layout`, `activePane`: a window of more than one pane, pane by
 // pane (see window-panes.js); `dir` and `agent` are then its active pane's.
@@ -64,7 +64,7 @@ function clean({ id, name, autoName, dir, branch, agent, remote, watch, tracked,
       e.activePane = Number.isInteger(activePane) && activePane >= 0 && activePane < panes.length ? activePane : 0;
     }
   }
-  if (tracked === true && !e.remote && !e.watch) {
+  if (tracked === true && !e.watch) {
     e.tracked = true;
     if (e.panes && Number.isInteger(trackedPane) && trackedPane > 0 && trackedPane < e.panes.length) e.trackedPane = trackedPane;
   }

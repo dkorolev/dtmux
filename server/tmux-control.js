@@ -27,6 +27,9 @@ export const TMUX_BIN = process.env.DTMUX_TMUX_BIN || (fs.existsSync(OWN_TMUX) ?
 // user runs by hand, so stopping dtmux can take down exactly its sessions.
 export const TMUX_SOCKET = process.env.DTMUX_TMUX_SOCKET || 'dtmux';
 export const tmuxArgs = (...args) => ['-L', TMUX_SOCKET, ...args];
+// For what is read back: without -u and without a UTF-8 locale, tmux prints "_"
+// for each tab between the fields, and for what is not ASCII in them.
+export const readArgs = (...args) => ['-u', ...tmuxArgs(...args)];
 
 // %output data escapes bytes below 0x20 and the backslash as `\ooo` octal.
 // Everything else, including UTF-8, arrives as raw bytes.

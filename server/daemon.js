@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { startServer, HOST, DEFAULT_SESSION } from './app.js';
-import { TMUX_BIN, TMUX_SOCKET, tmuxArgs } from './tmux-control.js';
+import { TMUX_BIN, TMUX_SOCKET, readArgs, tmuxArgs } from './tmux-control.js';
 import { PID_FILE, STATE_DIR, LOG_FILE, HANDOVER_FILE } from './paths.js';
 import { exportKitty, importKitty } from './kitty-tracker.js';
 import { saveOnStop, allSaved } from './saved-windows.js';
@@ -237,15 +237,15 @@ function startAgain() {
 // agents are closed first so they print their resume lines (agent-close.js).
 async function saveWindows(done) {
   const sessions = await new Promise((resolve) =>
-    execFile(TMUX_BIN, tmuxArgs('list-sessions', '-F', '#{session_name}'), (err, out) =>
+    execFile(TMUX_BIN, readArgs('list-sessions', '-F', '#{session_name}'), (err, out) =>
       resolve(err ? [] : out.split('\n').filter(Boolean)),
     ),
   );
   const found = (await Promise.all(sessions.map((s) => closeAgents(s, { log }).catch(() => [])))).flat();
   const agents = agentsByPane(found); // pane id -> the agent to resume there
   if (agents.size) log(`closed ${agents.size} coding agent(s) to resume later`);
-  const windows = await listPanes(TMUX_BIN, tmuxArgs);
-  execFile(TMUX_BIN, tmuxArgs('list-windows', '-a', '-F', LIVE_FORMAT), async (err, out, stderr) => {
+  const windows = await listPanes(TMUX_BIN, readArgs);
+  execFile(TMUX_BIN, readArgs('list-windows', '-a', '-F', LIVE_FORMAT), async (err, out, stderr) => {
     let live = [];
     let usedSnapshot = false;
     if (err) {

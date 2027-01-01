@@ -220,7 +220,7 @@ test('a tracked tab is saved as one, on its recorded pane; a closed recording is
   addSaved('s', { id: 'a', name: 'n', dir: '/', tracked: true, trackedPane: 1, panes: [{ dir: '/' }, { dir: '/tmp' }], layout: 'abcd,80x24,0,0' });
   addSaved('s', { id: 'b', name: 'n', dir: '/', tracked: true, remote: { name: 'x', host: 'y' } });
   const [a, b] = savedFor('s');
-  assert.deepEqual([a.tracked, a.trackedPane, b.tracked], [true, 1, undefined]);
+  assert.deepEqual([a.tracked, a.trackedPane, b.tracked], [true, 1, true]);
   assert.deepEqual(trackedOf(true, { panes: [{}, { rec: true }] }), { tracked: true, trackedPane: 1 });
   assert.deepEqual(trackedOf(true, { panes: [{}, {}] }), {});
   takeSaved('s', 'a');
@@ -234,6 +234,8 @@ test('a model’s words replace what the rules said a moment before, and only th
   assert.deepEqual(add(e(1, 'idle', 'a', 'rules'), e(5000, 'error', 'b', 'm')), ['a', 'b']);
   assert.deepEqual(add(e(1, 'idle', 'a', 'rules'), e(90_000, 'idle', 'b', 'm')), ['a', 'b']);
   assert.deepEqual(add(e(1, 'idle', 'a', 'm'), e(5000, 'idle', 'b', 'm')), ['a', 'b']);
+  const past = (at, summary, moment) => ({ ...e(at, 'working', summary, 'rules'), moment });
+  assert.deepEqual(add(past(1, 'Alpine.', 4), past(1000, 'Madrid.', 5), e(2000, 'working', 'Now.', 'rules')), ['Alpine.', 'Madrid.', 'Now.'], 'picked moments all stay');
   const w = (at, summary, model = 'rules') => e(at, 'working', summary, model);
   assert.deepEqual(add(w(1, 'node is active.'), w(1000, 'node is working (3/14).'), w(9000, 'Validating templates.', 'm')), ['Validating templates.']);
   assert.deepEqual(add(w(1, 'A.', 'm'), w(1000, 'node is working (4/14).'), w(9000, 'B.', 'm')), ['A.', 'B.'], 'distinct model observations stay');

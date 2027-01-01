@@ -43,7 +43,8 @@
 //   alert-seen { w }       the tab's glow was seen: clear it
 //   new-tracked            a new tracked local tab: recorded from its first byte (tracker.js)
 //   new-watch { target }  watch an existing tmux session over SSH
-//   new-remote { name }    a new tab on a new VM of that remote (see remotes.js)
+//   new-remote { name, tracked? }  a new tab on a new VM of that remote (see remotes.js),
+//                          tracked where that is possible (canTrack in remote-config.js)
 //   resize-pane { p, axis, size }  drag a border; axis "x" (width) or "y" (height)
 //   resume { id }          reopen a saved window: same name, same directory
 //   tab-order { order }    persist the toolbar order (live and saved window IDs)
@@ -65,7 +66,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { TmuxControl, TMUX_BIN, quote, tmuxArgs } from './tmux-control.js';
+import { TmuxControl, TMUX_BIN, quote, readArgs, tmuxArgs } from './tmux-control.js';
 import { trackKitty, recordKittyCommand, kittyRestoreSequence, forgetPane } from './kitty-tracker.js';
 import { openExternal } from './open-external.js';
 import { parseBinding, fillTemplate } from './tmux-bindings.js';
@@ -76,10 +77,10 @@ import { recordBranches, restoreBranch } from './git-branch.js';
 import { savedFor, allSaved, takeSaved, addSaved, renameSaved, savedEvents, newWindowId, ID_OPTION, tabOrderFor, saveTabOrder } from './saved-windows.js';
 import { issueDeleteCode, takeDeleteCode } from './delete-codes.js';
 import { newTitle, REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCRIPTION, parseRemote, remoteValue, currentRemotes, newHost, remoteCommand } from './remotes.js';
-import { pageRemotes } from './remote-config.js';
+import { canTrack, pageRemotes } from './remote-config.js';
 import { WATCH_FORMAT, WATCH_OPTION, parseWatch, parseWatchInput, watchCommand, watchInputProblem, watchTarget, watchValue } from './tmux-watch.js';
 import { SPLIT_HOOK, remoteAction, actionKeys } from './remote-keys.js';
-import { TRACK_FORMAT, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
+import { TRACK_FORMAT, TRACK_OPTION, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
 import { listPanes, agentsByPane, panesOf, trackedOf, windowAgent } from './window-panes.js';
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
 import { hostStatus, cleanCheck, machineStatus, instrument, uninstrument } from './gh-remote.js';
@@ -462,7 +463,7 @@ function bridge(ws, opts) {
     rows,
     cwd: firstPlan?.dirs[0] ?? os.homedir(),
     windowName: first && (firstRemote || firstWatch || !first.autoName) ? first.name : null,
-    command: firstRemote ? remoteCommand(firstRemote) : firstWatch ? watchCommand(firstWatch) : null,
+    command: firstRemote ? remoteCommand(firstRemote, { tracked: first.tracked }) : firstWatch ? watchCommand(firstWatch) : null,
     // Recorded from its first byte, so before tmux reads what the shell says.
     then: firstPlan && first.tracked && !first.trackedPane ? [['set-option', '-w', ID_OPTION, first.id], ...trackArgs(first.id)] : [],
   });
@@ -471,6 +472,7 @@ function bridge(ws, opts) {
   if (firstWatch) tmux.runList(watchOptions(firstWatch));
   if (firstRemote) tmux.runList([
     `set-option -w ${REMOTE_OPTION} ${quote(remoteValue(firstRemote))}`,
+    ...(first.tracked ? [`set-option -w ${TRACK_OPTION} 1`] : []),
     'set-option -p @dtmux_connecting 1',
   ]);
   if (firstPlan)
@@ -1119,7 +1121,7 @@ function bridge(ws, opts) {
       case 'new-remote':
         if (typeof msg.name === 'string') {
           journal('session.window.action', { session, action: 'new-remote', name: msg.name });
-          newRemote(msg.name);
+          newRemote(msg.name, msg.tracked === true);
         }
         break;
       case 'open':
@@ -1269,13 +1271,13 @@ function bridge(ws, opts) {
       // Programs in a remote tmux keep running after the local viewer closes.
       const agents = remote || watch ? [] : await closeAgents(session, { target: w, log: (m) => console.log(`[${session}] ${m}`) });
       const byPane = agentsByPane(agents);
-      const win = remote || watch ? null : (await listPanes(TMUX_BIN, tmuxArgs, w)).get(w);
+      const win = remote || watch ? null : (await listPanes(TMUX_BIN, readArgs, w)).get(w);
       const agent = (win && windowAgent(win, byPane)) ?? agents.find((a) => a.active) ?? agents[0];
       const where = agent?.dir || dir;
       const savedId = uid || newWindowId();
       const entry = {
         ...panesOf(win, byPane),
-        ...trackedOf(tracked === '1' && !remote && !watch, win),
+        ...(remote && tracked === '1' ? { tracked: true } : trackedOf(tracked === '1' && !remote && !watch, win)),
         id: savedId,
         name: name.join('\t'),
         autoName: auto === '1',
@@ -1358,7 +1360,7 @@ function bridge(ws, opts) {
       });
       return;
     }
-    if (entry.remote) return openRemote(entry.remote, entry.id, entry.name);
+    if (entry.remote) return openRemote(entry.remote, entry.id, entry.name, { tracked: entry.tracked });
     const plan = planPanes(entry);
     const name = entry.autoName ? '' : ` -n ${quote(entry.name)}`;
     // One command list, so the id is on the window before anyone lists it.
@@ -1439,12 +1441,13 @@ function bridge(ws, opts) {
   }
 
   // A tab on a VM: `create` makes the VM (a new tab), else it is joined.
-  function openRemote(where, id, name, { create = false } = {}) {
+  function openRemote(where, id, name, { create = false, tracked = false } = {}) {
     tmux.runList(
       [
-        `new-window -P -F "#{pane_id}" -c ${quote(os.homedir())} -n ${quote(name)} ${quote(remoteCommand(where, { create }))}`,
+        `new-window -P -F "#{pane_id}" -c ${quote(os.homedir())} -n ${quote(name)} ${quote(remoteCommand(where, { create, tracked }))}`,
         `set-option -w ${ID_OPTION} ${quote(id)}`,
         `set-option -w ${REMOTE_OPTION} ${quote(remoteValue(where))}`,
+        ...(tracked ? [`set-option -w ${TRACK_OPTION} 1`] : []),
         'set-option -p @dtmux_connecting 1',
       ],
       ([made]) => {
@@ -1453,7 +1456,7 @@ function bridge(ws, opts) {
       },
     );
   }
-  function newRemote(name) {
+  function newRemote(name, tracked = false) {
     let remote;
     try {
       remote = currentRemotes()[name];
@@ -1461,8 +1464,9 @@ function bridge(ws, opts) {
       return send({ t: 'notice', text: err.message, kind: 'bad' });
     }
     if (!remote) return send({ t: 'notice', text: `No remote "${name}" in ~/.dtmux.yaml any more.`, kind: 'bad' });
+    if (tracked && !canTrack(remote)) return send({ t: 'notice', text: `A tab on ${remote.label} cannot be tracked, so none was made.`, kind: 'bad' });
     const host = newHost(remote);
-    openRemote({ name, host }, newWindowId(), newTitle(remote, host), { create: true });
+    openRemote({ name, host }, newWindowId(), newTitle(remote, host), { create: true, tracked });
   }
 
   // Swap windows until tmux's index order matches the page's tab order, so

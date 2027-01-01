@@ -9,7 +9,7 @@
 // Agents that do not leave in time are left to whatever ends their pane.
 import os from 'node:os';
 import { execFile } from 'node:child_process';
-import { TmuxControl, TMUX_BIN, tmuxArgs } from './tmux-control.js';
+import { TmuxControl, TMUX_BIN, readArgs, tmuxArgs } from './tmux-control.js';
 import { sessionPanes } from './pane-info.js';
 import { findResumeHint } from './resume-hint.js';
 import { resumeCommand } from './agent-resume.js';
@@ -25,7 +25,7 @@ const tmux = (...args) =>
     execFile(TMUX_BIN, tmuxArgs(...args), { timeout: 3000 }, (err, out) => resolve(err ? null : out.trim())),
   );
 const panesOf = (session, target) =>
-  new Promise((resolve) => sessionPanes(TMUX_BIN, tmuxArgs, target ?? session, (err, list) => resolve(err ? [] : list)));
+  new Promise((resolve) => sessionPanes(TMUX_BIN, readArgs, target ?? session, (err, list) => resolve(err ? [] : list)));
 
 // Resolves to [{ pane, window, active, dir, agent, command }], one per agent
 // found, `command` being how to resume it (null for an agent dtmux cannot

@@ -55,10 +55,11 @@ export const newTitle = (remote, host) => kindOf(remote).title?.(host) ?? host;
 // The shell command a remote tab's pane runs. `create`: make the VM if it
 // does not exist yet (a new tab); otherwise only join it (a reopened tab),
 // straight at its known address when there is one.
-export function remoteCommand({ name, host, address, upSince }, { create = false } = {}) {
+// `tracked`: record its shell there (remote-recording.js).
+export function remoteCommand({ name, host, address, upSince }, { create = false, tracked = false } = {}) {
   const env = `DTMUX_CONFIG=${shellQuote(CONFIG_PATH)} DTMUX_STATE_DIR=${shellQuote(STATE_DIR)}`;
   const known = [...(address ? ['--addr', address] : []), ...(upSince ? ['--up', String(upSince)] : [])];
   const [exec, pre] = remoteExec();
-  const args = [name, host, ...(create ? ['--new'] : known)].map(shellQuote).join(' ');
+  const args = [name, host, ...(create ? ['--new'] : known), ...(tracked ? ['--tracked'] : [])].map(shellQuote).join(' ');
   return `${env} exec ${shellQuote(exec)} ${pre.map(shellQuote).join(' ')} ${args}`;
 }

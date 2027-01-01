@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
-import { createPaneWatcher } from '../server/pane-watcher.js';
+import { MAX_PAST, choosePast, createPaneWatcher, sourceText } from '../server/pane-watcher.js';
 import { concise, summarizeScreen } from '../server/watcher-ollama.js';
 
 const pane = (key, command, text) => ({
@@ -548,4 +548,125 @@ test('a summary is one line that ends at a sentence or a word', () => {
   assert.equal(concise('First sentence here. ' + 'word '.repeat(60), 60), 'First sentence here.');
   const cut = concise('word '.repeat(60), 42);
   assert.ok(cut.length <= 42 && /word…$/.test(cut), cut);
+});
+
+// One program that goes from job to job, with all of it still on the screen.
+const JOBS = ['Building invoice exports for December\nValidating 3/14 invoice templates', 'Starting the Alpine report for Berlin\nBuilding 4/17 Alpine report pages', '17 tests passed\nAlpine report is ready', 'Building a report for Buenos Aires\nProcessing 12/41 requests', 'Publish Madrid receipts? [y/N]'];
+const jobs = JOBS.map((_, i) => ({ seq: i + 1, at: 1000 * (i + 1), command: 'Python', dead: false, text: ['fixture$ python3 during.py', ...JOBS.slice(0, i + 1)].join('\n') }));
+
+test('a model that keeps telling the old job does not hide what came after it', async (t) => {
+  let say = () => 'Python script generating invoice exports for December.';
+  const { port, calls } = await stub(t, (url, body) => (url === '/api/tags' ? inventory : answer({ state: body.format.properties.state.enum[0], summary: say(body.messages[1].content) })));
+  const { watcher } = watch(t, { port, model: 'small' });
+  const past = async () => {
+    const list = [];
+    await watcher.summarizePast(jobs.slice(1), (e) => list.push(e), { signal: new AbortController().signal });
+    return list.map((e) => [e.seq, e.summary, e.model]);
+  };
+  assert.deepEqual(choosePast(jobs.slice(1)).map((e) => e.seq), [2, 3, 4, 5]);
+  assert.deepEqual(await past(), [
+    [2, 'Starting the Alpine report for Berlin. Building 4/17 Alpine report pages.', 'rules'],
+    [3, '17 tests passed. Alpine report is ready.', 'rules'],
+    [4, 'Building a report for Buenos Aires. Processing 12/41 requests.', 'rules'],
+    [5, 'Python asks: Publish Madrid receipts? [y/N]', 'rules'],
+  ]);
+  const last = calls.filter((c) => c.url === '/api/chat').at(-1).body.messages[1].content;
+  assert.match(last, /12\/41/);
+  assert.doesNotMatch(last, /December|Alpine/);
+  say = (content) => (content.includes('12/41') ? 'Processing 12/41 requests for Buenos Aires.' : content.includes('17 tests') ? 'The Alpine report is ready and 17 tests passed.' : 'Building 4/17 Alpine report pages.');
+  assert.deepEqual((await past()).map(([, , by]) => by), ['small', 'small', 'small', 'rules']);
+
+});
+
+// What a machine noted while nobody was connected.
+const moment = (seq, text, more = {}) => ({ seq, at: seq * 1000, why: 'rest', command: 'python3', dead: false, text, ...more });
+
+test('distinct outcomes of one command stay, the same progress is one, and all is bounded', () => {
+  const past = choosePast([
+    moment(1, 'Building 4/17 Alpine report pages'),
+    moment(2, '17 tests passed\nAlpine report is ready'),
+    moment(3, 'Processing 12/41 requests'),
+    moment(4, 'Publish Madrid receipts? [y/N]'),
+  ]);
+  assert.deepEqual(past.map((e) => [e.seq, e.state]), [[1, 'working'], [2, 'working'], [3, 'working'], [4, 'waiting']]);
+  assert.match(past[1].summary, /Alpine report is ready/);
+  assert.match(past[3].summary, /Publish Madrid receipts\?/);
+  assert.deepEqual(choosePast([4, 9, 17].map((n, i) => moment(i + 1, `Building ${n}/17 pages`))).map((e) => e.seq), [3]);
+  const word = (i) => String.fromCharCode(97 + (i % 26), 97 + (Math.floor(i / 26) % 26), 113);
+  const many = Array.from({ length: 300 }, (_, i) => moment(i + 1, i === 7 ? 'Error: disk full' : `${word(i)} ${word(i + 40)} went by`));
+  const few = choosePast(many);
+  assert.ok(few.length <= MAX_PAST && few.length > MAX_PAST / 2, String(few.length));
+  assert.ok(few.some((e) => e.state === 'error'), 'a failure is not dropped for progress');
+  assert.equal(few.at(-1).seq, 300);
+  assert.deepEqual(few.map((e) => e.seq), few.map((e) => e.seq).sort((a, b) => a - b));
+});
+
+test('a screen is known again once its prompt is back, and another result on it is not', () => {
+  const failed = 'vm$ make\nError: disk full';
+  for (const text of [`${failed}\nvm$`, `${failed}\nvm$ \n`]) assert.equal(sourceText(text), sourceText(failed));
+  const long = Array.from({ length: 23 }, (_, i) => (i === 15 ? 'vm$ make' : `line ${i}`)).join('\n');
+  assert.equal(sourceText(long.slice(long.indexOf('\n') + 1) + '\nvm$'), sourceText(long), 'scrolled by the prompt');
+  for (const text of ['vm$ make\nError: no such target\nvm$', `${failed}\nError: no such target`, `${failed}\nvm$ make\nError: disk full`]) assert.notEqual(sourceText(text), sourceText(failed));
+  assert.notEqual(sourceText('vm$ df\nError: disk at 99%'), sourceText('vm$ df\nError: inodes at 99%'), 'not a prompt');
+});
+
+test('an update says which frame it is about, the model’s the one that the model was given', async (t) => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { port } = await stub(t, (url, body, res) => (url === '/api/tags' ? inventory : void held.then(() => res.end(JSON.stringify(answer(working))))));
+  const { watcher, updates } = watch(t, { port, model: 'small' });
+  let frame = { command: 'npm', text: 'Building dashboard', source: 'first' };
+  const live = { ...pane('a', 'npm', ''), capture: async () => frame };
+  watcher.sync([live]);
+  await until(() => updates.length === 1);
+  frame = { command: 'npm', text: 'Building dashboard\nstill at it', source: 'second' };
+  release();
+  await until(() => updates.at(-1).model === 'small');
+  assert.deepEqual(updates.map((u) => [u.model, u.source]), [['rules', 'first'], ['small', 'first']]);
+});
+
+test('different results under the same header all stay, and a count that goes up is one', async (t) => {
+  const HEADER = 'Linux release build for Alpine, working directory /repo/artifacts\nTest suite running here with packages installed on the worker\nCI tools ready. Server build in progress.\n';
+  const { watcher } = watch(t);
+  const told = async (lines, before = HEADER) => {
+    const list = [];
+    await watcher.summarizePast(lines.map((line, i) => moment(i + 1, before + line)), (e) => list.push(e), { signal: new AbortController().signal });
+    return list;
+  };
+  for (const before of [HEADER, '', HEADER.replace('progress.', 'progress, 12% so far.')])
+    for (const results of [
+      ['17 tests passed', 'Report published', 'Deploy complete'],
+      ['Unit tests passed', 'Integration tests passed', 'Release staged'],
+      ['Frontend deploy to production complete', 'Backend deploy to production complete'],
+      ['Building 20/20 pages', 'All pages are ready'],
+    ]) {
+      const list = await told(results, before);
+      assert.deepEqual(list.map((e) => e.seq), results.map((_, i) => i + 1), results.join());
+      results.forEach((line, i) => assert.ok(list[i].summary.includes(line) && list[i].model === 'rules', list[i].summary));
+      // One under the other, as a log has them.
+      assert.deepEqual((await told(results.map((_, i) => results.slice(0, i + 1).join('\n')), before)).map((e) => e.seq), results.map((_, i) => i + 1));
+    }
+  // A result that is cleared away is not lost with it.
+  assert.deepEqual((await told(['17 tests passed', ''])).map((e) => e.seq), [1, 2]);
+  const counts = ['Building 3/20 pages', 'Building 14/20 pages', 'Building 20/20 pages'];
+  for (const before of [HEADER, '']) {
+    assert.deepEqual((await told(counts, before)).map((e) => e.seq), [3]);
+    assert.deepEqual((await told(counts.map((_, i) => counts.slice(0, i + 1).join('\n')), before)).map((e) => e.seq), [3]);
+  }
+  assert.ok((await told(Array.from({ length: 120 }, (_, i) => `Module ${String.fromCharCode(97 + (i % 26)).repeat(3 + Math.floor(i / 26))} published`))).length <= MAX_PAST);
+});
+
+test('with the model off, the past is told in order and says what ran', async () => {
+  const watcher = createPaneWatcher({ onUpdate() {}, model: 'off' });
+  const told = [];
+  await watcher.summarizePast([
+    moment(1, 'vm$ make test\n14 passed\nvm$', { command: 'bash' }),
+    moment(2, 'vm$ make\nmake: *** [all] Error 1\nvm$', { command: 'bash' }),
+    moment(3, 'bye', { command: 'bash', dead: true }),
+  ], (e) => told.push(e), { signal: new AbortController().signal });
+  await watcher.close();
+  assert.deepEqual(told.map((e) => [e.seq, e.at, e.model]), [[1, 1000, 'rules'], [2, 2000, 'rules'], [3, 3000, 'rules']]);
+  assert.match(told[0].summary, /make test.*14 passed/);
+  assert.match(told[1].summary, /Error 1/);
+  assert.equal(told[2].state, 'ended');
 });

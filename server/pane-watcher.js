@@ -267,6 +267,137 @@ function consistent(sample, result) {
   return true;
 }
 
+// The end of a screen, without the prompt that comes back under it: the same just
+// before a command is over and after, also when that scrolled the screen a little.
+export function sourceText(text) {
+  const lines = text.split('\n').map((line) => line.trimEnd()).filter(Boolean);
+  const last = lines.at(-1);
+  if (last && PROMPT.test(last) && lines.slice(0, -1).some((line) => line.startsWith(last + ' '))) lines.pop();
+  return lines.slice(-12).join('\n');
+}
+
+// What a moment shows, in words that can stand alone without a model: the
+// command and its last line rather than "The shell is ready."
+const TYPED = /^(?:.{0,100}?[$%#❯➜»λ]|>>>) (\S.*)$/;
+function wording(sample) {
+  const { rules, agent } = sample;
+  if (!sample.needsModel || agent || rules.state === 'waiting') return rules.summary;
+  const lines = sample.text.split('\n');
+  const typed = TYPED.exec(lines[0])?.[1];
+  const said = lines.slice(typed ? 1 : 0).filter((line) => !PROMPT.test(line) && /[\p{L}\d]/u.test(line)).at(-1);
+  const start = typed ? `${rules.state === 'working' ? 'Running' : 'Ran'} ${concise(typed, 60)}.` : rules.state === 'idle' ? '' : rules.summary;
+  return concise([start, said && `Last output: ${said}`].filter(Boolean).join(' ') || rules.summary);
+}
+
+// The same thing further along, "4/17" and then "9/17", and not another. Only
+// what changed counts: a header that stays says nothing, nor does a number. A
+// result is another one as soon as a word in it is.
+const OUTCOME = /\b(?:passed|failed|finished|completed?|succeeded|done|ready|live|staged|deployed|published|released|uploaded|merged|installed|created|saved|sent|built)\b/i;
+function progress(a, b) {
+  const wordsOf = (line) => line.toLowerCase().match(/\p{L}{2,}/gu)?.join(' ') ?? '';
+  const [was, is] = [a, b].map((text) => text.split('\n').map(wordsOf).filter(Boolean));
+  const gone = was.filter((line) => !is.includes(line));
+  const come = is.filter((line) => !was.includes(line));
+  if ([...gone, ...come].some((line) => OUTCOME.test(line))) return false;
+  if (!come.length) return true;
+  const words = (lines) => new Set(lines.join(' ').split(' '));
+  const [x, y] = [words(gone.length ? gone : was.slice(-1)), words(come)];
+  const both = [...x].filter((word) => y.has(word)).length;
+  return both >= 0.7 * Math.max(x.size, y.size);
+}
+
+// Moments of a time nobody was watching -> the ones worth a summary, oldest
+// first, at most `max`: { seq, at, sample, state, summary }.
+export const MAX_PAST = 40;
+export const MAX_PAST_MODEL = 12; // of which a model words this many
+// How far something is: newer than any sentence about it.
+const PROGRESS = /\b\d+ ?(?:\/|of|out of) ?\d+\b|\b\d{1,3}%/;
+const RESULT = /\b(?:passed|failed|finished|completed|succeeded|deployed|published|(?:is|are) (?:ready|done|complete|live))\b/i;
+const COUNT = /\b(\d[\d,]*) (?:[\p{L}-]+ )?(?:passed|failed|failures?|errors?|tests?|passing|failing)\b(?: (?:passed|failed))?/giu;
+const countsIn = (s) => [...s.matchAll(COUNT)].map((m) => m[1]).filter((n) => n !== '0');
+
+// The lines that came since `before`, an earlier look at the same screen.
+// Without one, the newest.
+function newLines(text, before) {
+  const lines = text.split('\n').filter((line) => line.trim());
+  if (before === undefined) return lines.slice(-4);
+  const old = before.split('\n').filter((line) => line.trim());
+  let at = old.length ? lines.lastIndexOf(old.at(-1)) + 1 : 0;
+  if (!at) while (at < old.length && lines[at] === old[at]) at++;
+  const more = lines.slice(at);
+  return (more.length ? more : lines.slice(-4)).slice(-8);
+}
+
+// What a summary of these lines must not leave out: the latest count, or the
+// results after it. -> { lines, quote } or null.
+function anchorOf(list) {
+  const lines = list.filter((line) => !PROMPT.test(line) && !TYPED.test(line) && /\p{L}{2}/u.test(line));
+  const p = lines.findLastIndex((line) => PROGRESS.test(line));
+  const results = lines.slice(p + 1).filter((line) => RESULT.test(line)).slice(-2);
+  const kept = results.length ? results : p >= 0 ? [lines[p]] : [];
+  if (!kept.length) return null;
+  // One line alone may not say what it is of. The one above it often does.
+  const above = kept.length === 1 && lines[lines.indexOf(kept[0]) - 1];
+  const quote = [above, ...kept].filter(Boolean).map((line) => clean(line).replace(/^(?:[■⎿⚠•✓✔✗⏺∷│]\s*)+/, '').replace(/[\s.]+$/, ''));
+  return { lines: kept, quote: concise(quote.join('. ') + '.') };
+}
+
+// Does a summary have the counts and one of the names in these lines? Small
+// models like to tell what the whole screen is about, over and over.
+function keepsAnchor(summary, anchor, screen) {
+  if (!anchor) return true;
+  const has = new Set(summary.match(/\d+(?:[.,]\d+)*/g) ?? []);
+  const text = anchor.lines.join('\n');
+  const progress = PROGRESS.exec(text)?.[0].match(/\d+/g) ?? [];
+  if (![...progress, ...countsIn(text)].every((n) => has.has(n))) return false;
+  // Any line starts with a capital: a name has one within a line, too.
+  const names = (text.match(/\p{Lu}[\p{L}\d]{2,}/gu) ?? []).filter((word) => new RegExp(`\\S[^\\S\\n]+${word}(?![\\p{L}\\d])`, 'u').test(screen));
+  return !names.length || names.some((word) => summary.toLowerCase().includes(word.toLowerCase()));
+}
+
+export function choosePast(moments, max = MAX_PAST) {
+  const tab = { version: 0 };
+  let seen = [];
+  for (const m of moments) {
+    tab.pane = { command: m.command, dead: m.dead };
+    const sample = observe(tab, m);
+    if (m.dead) sample.needsModel = false;
+    else if (!sample.text && sample.rules.state !== 'idle') continue;
+    const { state } = sample.rules;
+    const entry = { seq: m.seq, at: m.at, sample, state: state === 'starting' ? 'working' : state, summary: wording(sample) };
+    if (m.dead && m.text) {
+      const last = wording({ ...observe({ version: 0, pane: { command: m.command } }, m), needsModel: true });
+      entry.summary = concise(`The shell exited. ${last}`);
+    }
+    const before = seen.at(-1);
+    // The same thing going on: its latest look says the most.
+    const same = before && before.state === entry.state && before.sample.command === sample.command &&
+      (before.summary === entry.summary || (entry.state === 'working' && progress(before.sample.text, sample.text)));
+    if (same) seen.pop();
+    seen.push(entry);
+  }
+  if (seen.length > max) {
+    // What ended, failed or asked says more than what was under way.
+    const weight = (e) => (e.state === 'working' ? 0 : e.state === 'idle' ? 1 : 2);
+    const spread = (list, n) => list.filter((_, i) => Math.floor((i * n) / list.length) !== Math.floor(((i + 1) * n) / list.length));
+    const kept = new Set([seen.at(-1)]);
+    for (const w of [2, 1, 0]) for (const e of spread(seen.filter((x) => weight(x) === w && !kept.has(x)), Math.max(0, Math.min(max - kept.size, seen.length)))) kept.add(e);
+    seen = seen.filter((e) => kept.has(e));
+  }
+  // Each says what is new in it, not again what was there before.
+  seen.forEach((entry, i) => {
+    const { sample } = entry;
+    if (sample.agent || !sample.needsModel || entry.state === 'waiting') return;
+    const before = seen[i - 1]?.sample;
+    entry.focus = newLines(sample.text, before && !before.agent ? before.text : '');
+    entry.anchor = anchorOf(entry.focus);
+    if (!entry.anchor || entry.state === 'error') return;
+    const typed = entry.state === 'idle' && entry.focus.map((line) => TYPED.exec(line)?.[1]).findLast(Boolean);
+    entry.summary = concise((typed ? `Ran ${concise(typed, 60)}. ` : '') + entry.anchor.quote);
+  });
+  return seen;
+}
+
 async function recoverMarkers(tab) {
   // A new daemon can attach in the middle of a command. Read one bounded
   // tail, then use only new events from the recorder. Live events win races.
@@ -298,13 +429,17 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
   let inference = null;
   let release;
   let closed = false;
+  const past = []; // { entry, signal, resolve, tries, at }: moments to be worded
+  let pastLast = false; // took the last turn with the model
 
-  function publish(tab, update) {
+  function publish(tab, update, about = tab.sample) {
     if (tab.cancel.signal.aborted) return;
     const last = tab.last;
     if (last && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt) return;
-    tab.last = update;
-    onUpdate(tab.pane.key, { ...update, updatedAt: now() });
+    // Which frame it is about, for a pane that says so with each.
+    const source = update.source ?? about?.source;
+    tab.last = source ? { ...update, source } : update;
+    onUpdate(tab.pane.key, { ...tab.last, updatedAt: now() });
   }
 
   function publishRules(tab) {
@@ -324,7 +459,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       const version = tab.version;
       const frame = tab.pane.dead ? { text: '' } : await tab.pane.capture({ lines: 20 });
       if (tab.cancel.signal.aborted || version !== tab.version) return;
-      const sample = observe(tab, frame);
+      const sample = { ...observe(tab, frame), source: frame.source };
       const prev = tab.sample;
       const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;
       if (same && prev.text === sample.text) return;
@@ -339,7 +474,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       tab.version++;
       dirty.add(tab);
       tab.captureAt = now() + 2000;
-      publish(tab, { state: 'unavailable', summary: 'Waiting for the terminal screen.', model: 'rules' });
+      publish(tab, { state: 'unavailable', summary: 'Waiting for the terminal screen.', model: 'rules' }, null);
     } finally {
       tab.capturing = false;
       captures--;
@@ -367,7 +502,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       // What is still in the foreground runs, however quiet: a server, say. Only
       // a prompt of its own, as in a REPL, makes it idle.
       if (!certain && !sample.atPrompt && ['idle', 'working'].includes(result.state)) result.state = REPL.test(text.split('\n').at(-1)) ? 'idle' : 'working';
-      if (usable && consistent(sample, result)) publish(tab, { ...result, model });
+      if (usable && consistent(sample, result)) publish(tab, { ...result, model }, sample);
       else if (usable) publishRules(tab);
       else if (tab.last?.error) publish(tab, { ...tab.last, error: undefined, retryAt: undefined });
     } catch (err) {
@@ -396,6 +531,18 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       if (!tab.capturing && now() >= tab.captureAt) void capture(tab);
     }
     if (inference) return;
+    // What is on a screen now goes first, but not every time.
+    const old = past.findIndex((p) => now() >= p.at);
+    const live = [...queued].some((tab) => !tab.capturing && now() >= tab.inferAt);
+    if (old >= 0 && (!live || !pastLast)) {
+      pastLast = true;
+      inference = wordPast(past.splice(old, 1)[0]).finally(() => {
+        inference = null;
+        pump();
+      });
+      return;
+    }
+    pastLast = false;
     for (const tab of queued) {
       if (tab.capturing || now() < tab.inferAt) continue;
       queued.delete(tab);
@@ -404,6 +551,53 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
         pump();
       });
       break;
+    }
+  }
+
+  async function wordPast(job) {
+    const { sample } = job.entry;
+    if (job.signal.aborted) return job.resolve(null);
+    try {
+      const { focus, anchor } = job.entry;
+      const frame = { command: sample.command, text: focus?.join('\n') || sample.text };
+      if (sample.certain) Object.assign(frame, { hint: sample.rules.summary, state: sample.rules.state });
+      const result = await summarizeScreen(frame, { model, port, signal: job.signal, attempt: job.tries });
+      if (!sample.certain && ['idle', 'working'].includes(result.state)) result.state = sample.rules.state;
+      job.resolve(consistent(sample, result) && keepsAnchor(result.summary, anchor, sample.text) ? { ...result, model } : null);
+    } catch (err) {
+      if (job.signal.aborted) return job.resolve(null);
+      if (err.code === 'EBUSY') past.unshift({ ...job, at: now() + 2000 });
+      else if (isBadAnswer(err.code) && !job.tries) past.unshift({ ...job, tries: 1 });
+      else job.resolve({ failure: err.code ?? 'unknown' });
+    }
+  }
+
+  // Summarize what happened while nobody was watching: moments, the oldest
+  // first, -> onEntry({ seq, at, state, summary, model }) in their order. The
+  // rules word what the model does not get to, by number or by time.
+  // `skip(entry)`: is it told already?
+  async function summarizePast(moments, onEntry, { signal, forMs = 180_000, skip = () => false } = {}) {
+    const entries = choosePast(moments).filter((entry) => !skip(entry));
+    const until = now() + forMs;
+    const worth = entries.filter((e) => e.sample.needsModel);
+    const first = worth.filter((e) => e.state !== 'working').slice(-MAX_PAST_MODEL);
+    const worded = new Set([...first, ...worth.filter((e) => e.state === 'working').slice(-(MAX_PAST_MODEL - first.length) || worth.length)]);
+    let failures = 0;
+    for (const entry of entries) {
+      if (signal.aborted || closed) return;
+      let said = null;
+      if (model !== 'off' && worded.has(entry) && failures < 2 && now() < until) {
+        const late = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, until - now()))]);
+        said = await new Promise((resolve) => {
+          past.push({ entry, signal: late, resolve, tries: 0, at: 0 });
+          late.addEventListener('abort', () => resolve(null), { once: true });
+          pump();
+        });
+        if (said?.failure) (failures++, (said = null));
+        else if (said) failures = 0;
+      }
+      if (signal.aborted || closed) return;
+      onEntry({ seq: entry.seq, at: entry.at, state: said?.state ?? entry.state, summary: said?.summary ?? entry.summary, model: said ? model : 'rules' });
     }
   }
 
@@ -457,9 +651,10 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
     tabs.clear();
     dirty.clear();
     queued.clear();
+    for (const job of past.splice(0)) job.resolve(null);
     await inference;
     await release?.();
   }
 
-  return { sync, activity, close };
+  return { sync, activity, summarizePast, close };
 }

@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { TMUX_BIN, tmuxArgs } from './tmux-control.js';
+import { TMUX_BIN, readArgs } from './tmux-control.js';
 import { STATE_DIR } from './paths.js';
 import { ID_OPTION } from './saved-windows.js';
 import { sessionPanes } from './pane-info.js';
@@ -65,13 +65,14 @@ export function parseLive(out, agents = new Map(), windows = new Map()) {
         remote: where,
         watch,
         name: name.join('\t'),
+        ...(where && tracked === '1' ? { tracked: true } : {}),
         ...(where || watch ? {} : { ...panesOf(windows.get(windowId), agents), ...trackedOf(tracked === '1', windows.get(windowId)) }),
       };
     });
 }
 
 const run = (...args) =>
-  new Promise((resolve) => execFile(TMUX_BIN, tmuxArgs(...args), { timeout: 5000 }, (err, out) => resolve(err ? null : out)));
+  new Promise((resolve) => execFile(TMUX_BIN, readArgs(...args), { timeout: 5000 }, (err, out) => resolve(err ? null : out)));
 
 // The agents running now, from `ps`, per pane.
 async function runningAgents(sessions) {
@@ -80,7 +81,7 @@ async function runningAgents(sessions) {
     // This is background work. Give ps more time than a tooltip or close
     // request so a busy machine doesn't lose its agents' resume commands.
     const panes = await new Promise((resolve) =>
-      sessionPanes(TMUX_BIN, tmuxArgs, s, (err, list) => resolve(err ? [] : list), { psTimeout: 8000 }),
+      sessionPanes(TMUX_BIN, readArgs, s, (err, list) => resolve(err ? [] : list), { psTimeout: 8000 }),
     );
     for (const p of panes) {
       if (!p.running?.agent) continue;
@@ -112,7 +113,7 @@ export async function writeSnapshot(stopping = () => false) {
     return null;
   }
   const agents = await runningAgents(sessions);
-  const live = parseLive(out, agents, await listPanes(TMUX_BIN, tmuxArgs));
+  const live = parseLive(out, agents, await listPanes(TMUX_BIN, readArgs));
   await recordBranches(live);
   // A clean stop may have already removed the snapshot while Git ran.
   if (stopping()) return null;
