@@ -131,3 +131,76 @@ export function exitText({ agent, resume, disconnected }) {
   if (disconnected) return `${agent} disconnected. You can resume this session.`;
   return `${agent} exited.${resume ? ' You can resume the session.' : ''}`;
 }
+
+// Claude Code's list of sessions to resume, by its controls: the title, the
+// search field right under it, and the keys below it. A narrow terminal wraps
+// those within words, so they are compared without any spaces.
+const bare = (row) => row.replace(/[│┃╭╮╰╯─━\s]/g, '');
+const KEYS = /enterto\w.*escto(?:close|cancel|goback|clear)[.)]*$/i;
+const MAX_KEYS = 16; // rows that they can take
+const TURN = /^[⏺✻●]/;
+export const endsInKeys = (rows) => KEYS.test(rows.map(bare).filter(Boolean).slice(-MAX_KEYS).join(''));
+
+// The keys of such a list from row `from` on -> { start, end }, or null.
+// `top`: the rows start here, and maybe within the keys. A narrow one leaves out
+// some of them, "enter to resume" first.
+function pickerKeys(rows, from, top) {
+  for (let start = from; start < rows.length; start++) {
+    const whole = /^(?:↑\/?↓|spacetopreview)/i.test(rows[start]);
+    if (!whole && !(top && start === from)) continue;
+    let keys = '';
+    for (let end = start; end < Math.min(rows.length, start + MAX_KEYS) && !TURN.test(rows[end]); end++) {
+      keys += rows[end];
+      if (whole ? /(?:entertoresume|spacetopreview).*esctoclose[.)]*$/i.test(keys) || (/entertoresume/i.test(keys) && keys.endsWith('…')) : /^(?!.*❯).*(?:ctrl\+|resume|rename|archive).*esctoclose[.)]*$/i.test(keys)) return { start, end };
+    }
+  }
+  return null;
+}
+const pickerTitle = (rows, from) => rows.findIndex((row, i) => i >= from && /^Resumesession.{0,40}$/i.test(row) && rows.slice(i + 1).filter(Boolean).slice(0, 3).some((next) => next.startsWith('⌕')));
+
+// Codex's: its title, a filter and a search field, and at the bottom of the
+// screen "2 / 4 · 100%" over its keys -> { start, end, open }, or null.
+function codexList(rows, from = 0) {
+  const start = rows.findIndex((row, i) => i >= from && /^(?:Resume|Fork)aprevioussession$/i.test(row) && rows.slice(i + 1).filter(Boolean).slice(0, 4).some((next) => /^(?:Filter:|Typetosearch|Search)/i.test(next)));
+  if (start < 0) return null;
+  const count = rows.findIndex((row, i) => i > start && /^\d+\/\d+·\d+%$/.test(row));
+  if (count < 0) return { start, end: rows.length - 1, open: false };
+  let end = count;
+  while (end + 1 < rows.length && /⌃|↑\/?↓|^enter/i.test(rows[end + 1])) end++;
+  return { start, end, open: end > count && rows.slice(end + 1).every((row) => !row) };
+}
+
+// Is it what the screen shows now? `rows`: the screen alone, no scrollback.
+export function isSessionPicker(rows, agent = 'Claude Code') {
+  if (agent === 'Codex') return Boolean(codexList(rows.map(bare))?.open);
+  if (agent !== 'Claude Code') return false;
+  const lines = rows.map(bare).filter(Boolean);
+  if (pickerTitle(lines, 0) >= 0 && /esctoclose[.)]*$/i.test(lines.slice(-MAX_KEYS).join(''))) return true;
+  for (let from = 0, keys; (keys = pickerKeys(lines, from, false)); from = keys.end + 1) if (keys.end === lines.length - 1) return true;
+  return false;
+}
+
+// Which rows are of such a list, also when it is closed and has scrolled up:
+// titles of other work, and what was searched for. What is above the keys of
+// one without a title is all taken for its rows, and what is below a title
+// without keys, up to the next turn.
+export function pickerRows(rows) {
+  const lines = rows.map(bare);
+  const mine = new Set();
+  for (let from = 0, list; (list = codexList(lines, from)); from = list.end + 1) for (let i = list.start; i <= list.end; i++) mine.add(i);
+  for (let from = 0; from < lines.length; ) {
+    const title = pickerTitle(lines, from);
+    const keys = pickerKeys(lines, from, from === 0);
+    if (title < 0 && !keys) break;
+    const start = title >= 0 && (!keys || title < keys.start) ? title : from;
+    let end = keys?.end;
+    if (!keys) {
+      const turn = lines.findIndex((line, i) => i > title && TURN.test(line));
+      end = turn < 0 ? lines.length - 1 : turn - 1;
+    }
+    for (let i = start; i <= end; i++) mine.add(i);
+    from = end + 1;
+  }
+  return mine;
+}
+export const pickerText = (agent) => `${agent} is waiting for you to choose a session to resume.`;

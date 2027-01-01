@@ -1,0 +1,34 @@
+ Resume a previous session
+
+ Filter:  Cwd  All    Status:  Active  Archived    Sort:  Updated  Created
+
+ Type to search
+
+    Winter inventory
+    4m ago         no branch
+
+  › Spring forecast
+    59m ago        no branch
+
+    Summer preview
+    1h ago         no branch
+
+    Autumn release
+    1d ago         no branch
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─────────────────────────────────────────────────────────────────────────────────────────────── 2 / 4 · 100% ─
+ enter resume   ⌃a archive   esc new   ⌃c quit   tab focus   ←/→ option
+ ⌃o dense   ⌃t preview   ⌃e exp   ↑/↓ browse

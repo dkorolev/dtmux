@@ -1,0 +1,21 @@
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Resume session
+
+  ⌕ type to search
+    work
+
+    Sunrise notebook
+    2 minutes ago · HEAD · 1.3KB
+
+  ❯ Melody tests
+    19 minutes ago · HEAD · 1.2KB
+
+    River report
+    1 day ago · HEAD · 1.2KB
+
+    Museum archive
+    4 days ago · HEAD · 1.3KB
+
+  space to preview · enter to resume · ctrl+a to show all projects · ctrl+b to only show current branch · ctrl+r to
+  rename · esc to close

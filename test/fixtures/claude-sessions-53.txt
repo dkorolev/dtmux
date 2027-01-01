@@ -1,0 +1,16 @@
+
+─────────────────────────────────────────────────────
+  Resume session (2 of 4)
+
+  ⌕ type to search
+    work
+
+    Sunrise notebook
+    2 minutes ago · HEAD · 1.3KB
+
+  ❯ Melody tests
+    19 minutes ago · HEAD · 1.2KB
+
+  space to preview · ctrl+a to show all projects ·
+  ctrl+b to only show current branch · ctrl+r to
+  rename · esc to close

@@ -411,6 +411,11 @@ out. A recap that Claude Code shows by itself after a pause, the commands an
 agent offers while you type one, a blinking mark and a running clock are not
 news. A line that a narrow terminal broke is read in one piece.
 
+While Claude Code or Codex shows its list of sessions to resume, the tab reads as
+waiting for you to choose one. The titles in that list are of other work, so they
+are kept out of summaries, stored files and what the local model is given, also
+after the list was closed and has scrolled up.
+
 When a coding agent exits, the summary says so once the shell is back, and that
 the session can be resumed if the agent printed how. A suspended agent and one
 that lost its connection are told apart. The resume command and its session ID
