@@ -255,10 +255,9 @@ function historyRow({ first, state }, replay) {
   return row;
 }
 
-// `onTerminal()`, `onAsk()`, `onSplit()`, `onSummary()`, `onMenu(x, y)`. Those that
-// are left out have no button. `replay`: attach() as in step-replay.js. Returns { el, update(name, status), tick(),
+// `onTerminal()`, `onMenu(x, y)`. `replay`: attach() as in step-replay.js. Returns { el, update(name, status), tick(),
 // focus() }; tick() moves the clock, and is to be called each second.
-export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu, replay = null }) {
+export function makeTabSummary({ onTerminal, onMenu, replay = null }) {
   const box = el('section', 'tab-summary');
   box.tabIndex = -1;
   box.setAttribute('aria-label', 'Tab summary');
@@ -271,15 +270,6 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu, 
   const state = el('span', 'state');
   const name = el('strong');
   const back = el('button', '', 'Show terminal');
-  const ask = el('button', 'ask', 'Give instruction…');
-  ask.title = 'Draft a command or a message with the local model, review it, then send it';
-  ask.addEventListener('click', () => onAsk());
-  const split = el('button', '', 'Split view');
-  split.title = 'This summary and a field for instructions, beside the live terminal';
-  split.addEventListener('click', () => onSplit());
-  const alone = el('button', '', 'Show summary');
-  alone.title = 'The summary alone, without the terminal beside it';
-  alone.addEventListener('click', () => onSummary());
   const more = el('button', '', 'More…');
   back.title = 'The terminal alone, to type in it. A click on the tab’s header does this, too';
   more.title = 'The tab’s menu: rename, copy the recording’s folder, disconnect, close…';
@@ -289,7 +279,7 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu, 
     onMenu(r.left, r.bottom + 4);
   });
   const buttons = el('span', 'buttons');
-  buttons.append(...[onAsk && ask, back, onSplit && split, onSummary && alone, more].filter(Boolean));
+  buttons.append(back, more);
   head.append(state, elapsed.el, name, buttons);
   const summary = el('p', 'summary');
   // Its text plays it as well. The button is outside of it.

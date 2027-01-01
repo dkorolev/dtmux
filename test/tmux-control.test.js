@@ -324,8 +324,8 @@ test('the view of a tab is kept in tmux, and the page and a terminal can both ch
     const front = state.windows.find((w) => w.active).id;
     assert.equal(front, ids[2]);
     // From a terminal, for a tab that is not in front.
-    tmux('set', '-w', '-t', ids[0], '@dtmux_view', 'summary');
-    await until(() => state.windows[0].view?.view === 'summary', 'told of it');
+    tmux('set', '-w', '-t', ids[0], '@dtmux_view', 'summary'); // as it was stored once
+    await until(() => state.windows[0].view?.view === 'split', 'told of it, as the split view that it is now');
     // From the page. The overview of before is kept for the header.
     await ask({ id: 1, w: ids[1], uid: 'tab-1', view: 'terminal' });
     await until(() => state.windows[1].view.view === 'terminal', 'as the page asked');

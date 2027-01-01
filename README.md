@@ -368,11 +368,13 @@ A red dot marks the tab. The dot is hollow when nothing is being recorded.
 The tab's header also shows Waiting, Logged out or Failed when the tab may need
 you. Waiting means that a question on the screen needs your answer.
 
-Click or tap the header of the tab you are on to flip between its terminal and
-its summary. From the keyboard, press Enter or Space on the focused header.
-Each tab keeps the view you left it in. **Show summary**, **Split view** and
-**Show terminal** in the menu (right-click or long-press the header) do the same
-and also work for tabs in the background.
+A tracked tab has two views. One is its terminal, and the other is the
+[split view](#split-view) with the summary and a field for instructions beside
+the terminal. Click or tap the header of the tab you are on to flip between
+them. From the keyboard, press Enter or Space on the focused header. Each tab
+keeps the view you left it in. **Split view** and **Show terminal** in the menu
+(right-click or long-press the header) do the same and also work for tabs in
+the background.
 
 The summary shows the tab's state, what it is doing and, under **Earlier**, what
 it did before, newest first. If you scroll down to read, new entries do not move
@@ -380,8 +382,7 @@ your place. The clock on top is this computer's, with its time zone. Other times
 say how long ago something was. Point at one, focus it with the keyboard or tap it
 to see the full local date and time in the same place.
 
-The terminal keeps running underneath at the same size, and your typing does not
-reach it. Idle means that nothing is running and the tab can take its next
+Idle means that nothing is running and the tab can take its next
 command or request, whatever finished before. Recognition may be imperfect, so
 check the terminal before you rely on a state or summary.
 
@@ -392,8 +393,8 @@ Markdown stay as they are. Stored summaries are not changed.
 
 ### Split view
 
-**Split view**, in the summary and in the tab's menu, puts a field for
-instructions and the summary beside the live terminal. The field stays at the
+**Split view**, in the tab's menu, puts a field for instructions and the
+summary beside the live terminal. The field stays at the
 top. Below it is what the tab is doing now, and then what it did before, the
 newest first. If you scroll down to read, new messages do not move your place.
 
@@ -407,8 +408,7 @@ needs a tmux that can size one window for one client, such as 3.7.
 The terminal in a split view is for looking. You can scroll it, select text and
 copy it with Cmd+C. What you type, dictate or paste goes to the instruction. To
 type in the terminal itself, click **Show terminal**. A click on the tab's header
-then flips between the terminal and the split view, until you choose **Show
-summary**. dtmux keeps the view of each tab while the tab is open, and
+flips between the two. dtmux keeps the view of each tab while the tab is open, and
 [`dtmux tab view`](#tabs-from-the-terminal) changes it too.
 
 The instruction works as described in
@@ -552,13 +552,13 @@ travel only over SSH, and summaries are made on this computer.
 Summaries are kept in `~/.dtmux/recordings/<tab ID>/summaries.jsonl`, whether
 they came from the rules or a model. An agent's report is kept with its summary.
 A summary that only repeats what was just stored is not stored again, and
-neither is a change of quota, context or model alone. The summary view uses the
+neither is a change of quota, context or model alone. The summary uses the
 latest 50 and folds them further.
 
 dtmux never deletes or shortens these files. They outlast the recordings, and
 closing or forgetting a tab keeps them too. Only your user account can read
 them. Delete a tab's folder yourself if you no longer want its history. If a
-summary cannot be written, the summary view says so, dtmux tries again, and the
+summary cannot be written, the split view says so, dtmux tries again, and the
 recording goes on.
 
 ### Tabs from the terminal
@@ -572,7 +572,7 @@ dtmux tab status @3                 # what each terminal of a tab is doing
 dtmux tab screen %5                 # the text of one terminal, secrets masked
 dtmux tab recap %5                  # what happened there, by two local models
 dtmux tab recap %5 --final          # and one recap from those two, by a hosted model
-dtmux tab view @3 split             # or terminal, or summary
+dtmux tab view @3 split             # or terminal
 dtmux tab ask @3 "run the tests"    # a preview, and then your yes
 dtmux tab send @3 "make test"       # the same for one exact line
 ```
@@ -781,7 +781,7 @@ When a program shows a question, or a coding agent has ended its turn, the
 summary quotes the question or the start of the answer instead of asking the
 model.
 
-If the model cannot be used, the rules write the summary. The summary view says
+If the model cannot be used, the rules write the summary. The split view says
 what is wrong and when the model is asked again. dtmux keeps trying while the
 tab is open, less often each time. It waits at most a minute when Ollama is
 unavailable and at most five minutes when the model's answers are unusable.
@@ -806,11 +806,11 @@ machine are not given instructions.
 
 1. Start at an empty shell or coding agent prompt. For a list or a question see
    [below](#lists-questions-and-keys).
-2. Click **Give instruction…** in the tab's summary, or right-click the active
-   tab and choose **Ask a model…**. A [split view](#split-view) has the field at
-   the top left.
-3. Describe what you want and click **Preview**, or press Cmd+Enter or
-   Ctrl+Enter. Enter alone starts a new line.
+2. Use the field at the top left of a [split view](#split-view), or right-click
+   the active tab and choose **Ask a model…**.
+3. Describe what you want and click **Preview**. Enter alone starts a new line.
+   Cmd+Enter or Ctrl+Enter does it all with one key, as described
+   [below](#one-key).
    The button says **Checking…** while dtmux looks at the terminal and
    **Thinking…** while a model works, with the seconds if it takes a while.
    **Cancel** or Esc stops it.
@@ -833,6 +833,19 @@ did not send stays with its tab until you reload the page.
 Right above the buttons a colored box says how it went: what was sent, or that
 nothing was sent and why. If text was pasted but not submitted, or dtmux cannot
 tell, it says so.
+
+#### One key
+
+Cmd+Enter in the instruction, or Ctrl+Enter, drafts the line and sends it with
+that one key. The draft is shown for two seconds first, and the box says that it
+is about to go. Esc or **Cancel** in that time keeps it from going, and so does
+any change to the draft or the instruction, or hiding the page. It then stays to read or edit, and
+Cmd+Enter in the preview sends it. Pressing Cmd+Enter again during the two
+seconds sends it right away.
+
+The **Preview** button never sends by itself. Nor does a draft that dtmux made
+while you had an edited line of your own, or the second look of a
+[long list](#lists-questions-and-keys).
 
 ### Lists, questions and keys
 
