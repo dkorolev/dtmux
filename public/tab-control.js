@@ -1,4 +1,5 @@
 import { makeDictation, speechOf } from './dictation.js';
+import { isStale } from './tab-summary.js';
 
 // Why a tab cannot be given an instruction, and what to do; '' when it can,
 // as far as the page knows. The daemon looks at the prompt itself.
@@ -12,13 +13,11 @@ export function controlProblem(tab, panes, status) {
   return '';
 }
 
-// Independent of the summary view. Editing the request invalidates its draft;
-// editing the preview changes exactly what the button will paste.
 // What Preview does with the text of the tab.
 const LOCALLY = 'To go back to an agent that just exited, type “Resume the coding agent”. That is prepared on this computer without a model.';
-export const disclosure = () => `A local model gets your instruction and the recent text of this terminal, and drafts one line for you to review. ${LOCALLY} Nothing is sent yet.`;
-// The same in short, where the rest can be unfolded.
-export const inShort = () => 'A local model drafts one line from this and recent terminal text.';
+export const disclosure = () => `A local model gets your instruction and the recent text of this terminal. ${LOCALLY}`;
+// The same in short. The rest unfolds below it.
+export const inShort = () => 'A local model drafts the line, on this computer.';
 // Where the line in the preview is from.
 export function origin({ model, resume, own }) {
   if (resume === 'session') return 'prepared on this computer, without a model';
@@ -30,6 +29,9 @@ export function origin({ model, resume, own }) {
 // Before a line that resumes a session: what it goes by.
 export const resumeText = ({ resume, exit }) => (resume === 'session' && exit ? `${exit} This resumes the session it named. ` : '');
 
+const INTERRUPTED = { kind: 'error', title: 'Check the terminal', text: 'Interrupted while sending. The text may be in the tab.', terminal: true, keep: true };
+const CHOICES = { session: 'Choose a session in the terminal', item: 'Choose an item in the terminal' };
+
 const el = (tag, className, text) => {
   const e = document.createElement(tag);
   if (className) e.className = className;
@@ -39,11 +41,23 @@ const el = (tag, className, text) => {
 const put = (e, text) => e.textContent !== text && (e.textContent = text);
 const onMac = () => /Mac|iP(?:hone|ad|od)/.test(globalThis.navigator?.platform ?? '');
 const MAX_INPUT = 2048;
-export const LEFT = 'You went to another tab. Preview again before you send this.';
+export const LEFT = 'You went to another tab. Preview again.';
 // Pressed this soon after a draft appeared, a key or a click (the second of a
 // double click, in the same place) was not meant for it.
 const KEY_GUARD_MS = 250;
 const CLICK_GUARD_MS = 600;
+const SLOW_MS = 3000; // from here on the seconds are counted
+const LONG_MS = 12_000;
+const LOST_MS = 60_000; // the daemon gives up well before that
+const PASTED = {
+  no: 'Nothing sent',
+  yes: 'Pasted, but not submitted',
+  unknown: 'Check the terminal',
+};
+const ticking = (fn) => {
+  const timer = setInterval(fn, 250);
+  return () => clearInterval(timer);
+};
 
 // What to do with a key in one of the two fields: 'preview', 'send', 'line' (a
 // new one, which a draft cannot have), or null for the field itself.
@@ -54,7 +68,8 @@ export function shortcut(e, { field, mac }) {
   return 'line';
 }
 
-export function makeTabControl({ send, focus, notice, statusOf = () => null, now = Date.now, mac = onMac(), Recognition = speechOf(), lang = globalThis.navigator?.language || 'en-US' }) {
+// `onTerminal(tab)` shows its terminal, to type in it.
+export function makeTabControl({ send, focus, notice, onTerminal = () => {}, every = ticking, statusOf = () => null, now = Date.now, mac = onMac(), Recognition = speechOf(), lang = globalThis.navigator?.language || 'en-US' }) {
   let current; // the dialog: { dialog, form }
   let sequence = 0;
   let offline = false;
@@ -102,7 +117,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     if (!current) return;
     const { dialog, form } = current;
     current = null;
-    if (form.sending()) notice('Interrupted while sending. The text may be in the tab, so check it before trying again.');
+    if (form.sending()) notice(`${INTERRUPTED.title}. ${INTERRUPTED.text}`, 'error');
     form.dispose();
     dialog.close();
     dialog.remove();
@@ -119,32 +134,40 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     for (const form of forms) if (form.receive(msg)) return;
   }
 
-  // The two fields and their buttons, in the dialog or in a split tab.
-  function makeForm(first, { inline, onDone }) {
+  // The two fields and their buttons, in the dialog or in a split tab. Between
+  // them is one place that says what is going on, or how it went.
+  function makeForm(first, { inline, onDone, leave = () => {} }) {
     let tab = first;
     const root = el(inline ? 'section' : 'div', `composer${inline ? ' inline' : ''}`);
     if (inline) root.setAttribute('aria-label', 'Give an instruction');
-    const field = (caption) => {
+    const field = (caption, placeholder) => {
       const label = el('label');
       const name = el('span', '', caption);
       const input = el('textarea');
-      input.rows = inline ? 2 : 3;
+      input.rows = 2;
+      input.placeholder = placeholder;
       input.maxLength = MAX_INPUT;
       input.spellcheck = false;
       input.autocomplete = 'off';
       label.append(name, input);
       return { label, name, input };
     };
-    const request = field(inline ? 'Instruction' : 'What would you like to do?');
-    const preview = field('Preview');
+    const request = field('Instruction', 'What should happen in this tab? Enter starts a new line.');
+    const preview = field('Preview', '');
     const key = mac ? '⌘ Enter' : 'Ctrl+Enter';
     const what = el('p', 'what');
     const more = el('details', 'what');
-    const moreText = el('p');
-    more.append(el('summary', '', 'What is sent'), moreText);
-    const hint = el('p', 'keys');
-    const status = el('p', 'status');
+    const [moreShort, moreText] = [el('summary'), el('p')];
+    more.append(moreShort, moreText);
+    const hint = el('span', 'keys');
+    const status = el('div', 'outcome');
     status.setAttribute('role', 'status');
+    status.setAttribute('aria-atomic', 'true');
+    const [statusTitle, statusText] = [el('strong'), el('span')];
+    status.append(statusTitle, statusText);
+    const show = el('button', '', 'Show terminal');
+    const callout = el('div', 'callout');
+    callout.append(status, show);
     const consent = el('div', 'consent');
     const consentText = el('p');
     const consentRow = el('div', 'buttons');
@@ -156,15 +179,23 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     const mic = el('button', 'mic', 'Dictate');
     const newer = el('button', '', 'Use the new draft');
     const cancel = el('button', '', 'Cancel');
-    const generate = el('button', 'primary', 'Preview');
-    const submit = el('button', 'primary', 'Paste + Enter');
+    // The seconds are for the eyes. Read out, they would never end.
+    const withTime = () => {
+      const button = el('button', 'primary');
+      const [label, time] = [el('span'), el('span', 'time')];
+      time.setAttribute('aria-hidden', 'true');
+      button.append(label, time);
+      return { button, label, time };
+    };
+    const [asking, giving] = [withTime(), withTime()];
+    const [generate, submit] = [asking.button, giving.button];
     if (Recognition) buttons.append(mic);
-    buttons.append(newer, cancel, generate, submit);
+    buttons.append(hint, newer, cancel, generate, submit);
     // The buttons stay below what scrolls, so they never cover it.
     const fields = el('div', 'fields');
-    fields.append(request.label, consent, preview.label, what, more, status, hint);
-    root.append(fields, buttons);
-    for (const b of [mic, newer, cancel, generate, submit, refuse, allow]) b.type = 'button';
+    fields.append(request.label, consent, preview.label, what, more);
+    root.append(fields, callout, buttons);
+    for (const b of [mic, newer, cancel, generate, submit, refuse, allow, show]) b.type = 'button';
 
     // 'write', 'drafting', 'review', 'sending', or 'stale': a line that was
     // drafted and may be edited, but needs another preview before it can go.
@@ -176,7 +207,19 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     let other = null; // { text, about, from }: a line to choose instead of the one shown
     let shownAt = 0;
     let about = '';
-    let message = '';
+    // { kind: 'busy', 'info', 'ok', 'warn' or 'error', title, text, terminal,
+    // keep }. `terminal`: that is where to go on. `keep`: it says more than why
+    // nothing can be previewed now.
+    let message = null;
+    let said = 0; // how often there was an answer, to show that it is a new one
+    let since = 0; // when the present wait began
+    let stopTicking = null;
+    let asked = null; // the model that is drafting
+    let stoppedAt = -Infinity;
+    const choiceNow = () => (isStale(statusOf(tab)) ? null : statusOf(tab)?.choice ?? null);
+    let choice = choiceNow(); // the agent shows a list, as its status says
+    let choosing = CHOICES[choice] ?? ''; // the same, unless a look since said otherwise
+    let voice = ''; // what dictation is doing, ahead of any message
     let problem = '';
     let disposed = false;
 
@@ -187,16 +230,19 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
         preview.input.value = saved.line;
         ({ original, to } = saved);
         phase = 'stale';
-        message = 'Preview again before you send this line.';
+        message = { kind: 'info', title: 'Not sent yet', text: 'Preview again before you send this line.' };
       }
     }
     const hasLine = () => original !== null;
+    // While it listens or asks, more words can come: nothing can be previewed or
+    // sent, and nothing waits for it to end.
+    const speaking = () => Boolean(dictation) && dictation.state() !== 'idle';
     function save() {
       const instruction = request.input.value;
       if (instruction || hasLine()) unsent.set(tab.uid, { instruction, line: hasLine() ? preview.input.value : null, original, to });
       else unsent.delete(tab.uid);
     }
-    const flaw = () => (/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(preview.input.value) ? 'Use one line of plain text.' : '');
+    const flaw = () => (/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(preview.input.value) ? 'Use one line of plain text.' : !preview.input.value.trim() ? 'The line is empty.' : '');
 
     // As tall as its text, up to a limit from which on it scrolls.
     function grow() {
@@ -220,38 +266,93 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
       if (mine.bottom > box.bottom) fields.scrollTop += Math.min(mine.bottom - box.bottom + 4, mine.top - box.top);
       else if (mine.top < box.top) fields.scrollTop -= box.top - mine.top + 4;
     }
+    // What there is to say now, the most important first.
+    function noteOf() {
+      if (speaking()) {
+        const asks = dictation.state() === 'asking';
+        return { kind: 'info', title: voice || (asks ? 'Allow dictation, or do not use it' : 'Starting dictation…'), text: asks ? '' : 'Stop dictation and review the text. Then you can preview it.' };
+      }
+      if (phase === 'drafting') {
+        const long = now() - since >= LONG_MS ? ' This takes longer than usual. You can cancel it.' : '';
+        return { kind: 'busy', title: asked ? `${asked} is drafting the line` : 'Looking at the terminal', text: `Nothing is sent to it yet.${long}` };
+      }
+      if (phase === 'sending') return { kind: 'busy', title: `Sending to ${tab.name}`, text: '' };
+      if (message?.keep) return message;
+      if (offline) return { kind: 'warn', title: 'Not connected to dtmux', text: 'What you typed stays here.' };
+      if (problem) return { kind: 'warn', title: 'Preview blocked', text: problem };
+      if (choosing) return { kind: 'warn', title: message?.kind === 'ok' ? `${message.title}. ${choosing}` : choosing, text: 'Your instruction stays here.', terminal: true };
+      if (phase === 'review' && flaw()) return { kind: 'warn', title: 'Not ready to send', text: flaw() };
+      return message;
+    }
     function render() {
-      const busy = phase === 'sending';
-      const reviewing = phase === 'review' || busy;
-      request.input.readOnly = busy;
-      preview.input.readOnly = busy || phase === 'drafting';
+      const drafting = phase === 'drafting';
+      const sending = phase === 'sending';
+      const reviewing = phase === 'review' || sending;
+      const note = noteOf();
+      root.setAttribute('aria-busy', String(drafting || sending));
+      request.input.readOnly = sending;
+      preview.input.readOnly = sending || drafting;
       preview.label.hidden = !hasLine();
       submit.hidden = !reviewing;
-      submit.disabled = phase !== 'review' || !ticket || !preview.input.value.trim() || Boolean(flaw());
+      submit.disabled = speaking() || phase !== 'review' || !ticket || Boolean(flaw());
       generate.hidden = reviewing;
-      generate.textContent = phase === 'stale' ? 'Preview again' : 'Preview';
-      generate.disabled = phase === 'drafting' || Boolean(problem) || offline || !request.input.value.trim();
+      generate.disabled = speaking() || drafting || Boolean(problem) || offline || !request.input.value.trim();
+      // What to do first is in the terminal, so that is the button to see.
+      generate.classList.toggle('primary', !note?.terminal);
+      show.classList.toggle('primary', Boolean(note?.terminal));
+      put(asking.label, drafting ? (asked ? 'Thinking…' : 'Checking…') : choosing ? 'Check again' : phase === 'stale' ? 'Preview again' : 'Preview');
+      put(giving.label, sending ? 'Sending…' : 'Paste + Enter');
+      const waited = now() - since;
+      for (const [{ button, time }, on] of [[asking, drafting], [giving, sending]]) {
+        button.classList.toggle('busy', on);
+        put(time, on && waited >= SLOW_MS ? ` ${Math.floor(waited / 1000)}s` : '');
+      }
       newer.hidden = phase !== 'review' || !other;
       put(newer, other?.mine ? 'Use my edited line' : 'Use the new draft');
-      cancel.hidden = inline && phase === 'write';
-      cancel.disabled = busy;
-      cancel.textContent = inline && phase !== 'drafting' ? 'Discard draft' : 'Cancel';
-      put(what, problem && !reviewing ? problem
-        : offline ? 'Not connected to dtmux. What you typed stays here.'
-        : reviewing ? `${about}Review this line before sending it to “${tab.name}”.`
-        : phase === 'drafting' ? 'Nothing is sent yet.' : inline ? inShort() : disclosure());
-      more.hidden = !inline || phase === 'drafting' || reviewing || Boolean(problem) || offline;
+      cancel.hidden = sending || (inline && phase === 'write');
+      put(cancel, inline && !drafting ? 'Discard draft' : 'Cancel');
+      put(what, reviewing ? about.trim() : '');
+      more.hidden = drafting || reviewing;
+      put(moreShort, inShort());
       put(moreText, disclosure());
-      what.classList.toggle('bad', Boolean(problem) && !reviewing);
-      put(status, (phase === 'review' && flaw()) || message);
-      hint.textContent = busy || phase === 'drafting' ? '' : reviewing ? `${key} in the preview pastes it and presses Enter.` : `${key} previews. Enter starts a new line.`;
+      callout.hidden = !note;
+      callout.dataset.kind = note?.kind ?? '';
+      callout.dataset.said = String(said % 2);
+      status.setAttribute('aria-live', note?.kind === 'error' ? 'assertive' : 'polite');
+      put(statusTitle, !note ? '' : /[.…]$/.test(note.title) ? note.title : `${note.title}.`);
+      put(statusText, note?.text ? ` ${note.text}` : '');
+      show.hidden = !note?.terminal;
+      put(hint, drafting ? 'Esc cancels' : sending || problem || offline ? '' : key);
+      hint.title = reviewing ? `${key} in the preview pastes it and presses Enter` : `${key} previews`;
       grow();
     }
-    function set(next, text = '') {
+    // The answer to a click or a key, also when it is the same as before.
+    function answer(note = message) {
+      message = note;
+      said++;
+      render();
+    }
+    function set(next, note = null) {
       phase = next;
-      message = text;
+      message = note;
+      said++;
+      stopTicking?.();
+      stopTicking = null;
+      if (next === 'drafting' || next === 'sending') {
+        since = now();
+        asked = null;
+        stopTicking = every(tick);
+      }
       save();
       render();
+    }
+    function tick() {
+      if (now() - since < LOST_MS) return render();
+      const sending = phase === 'sending';
+      drop();
+      set(hasLine() ? 'stale' : 'write', sending
+        ? { kind: 'error', title: PASTED.unknown, text: 'There was no answer in time. The text may be in the tab.', terminal: true, keep: true }
+        : { kind: 'error', title: 'Preview timed out', text: 'Nothing was sent to the terminal. Try again.' });
     }
     // The daemon forgets the draft, and so does its ticket.
     function drop() {
@@ -262,47 +363,72 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
       dictation?.abort();
       if (phase === 'sending') {
         drop(); // the daemon stops where it is
-        set('stale', 'Interrupted while sending. The text may be in the tab, so check it before trying again.');
+        set('stale', INTERRUPTED);
       } else if (phase === 'drafting' || phase === 'review') {
+        const title = phase === 'review' ? 'Nothing sent' : 'Preview stopped';
         drop();
-        set(hasLine() ? 'stale' : 'write', reason);
+        set(hasLine() ? 'stale' : 'write', { kind: 'warn', title, text: reason });
       } else render();
+    }
+    // Ends the wait for a draft, if there is one.
+    function stop() {
+      if (phase !== 'drafting') return false;
+      drop();
+      stoppedAt = now();
+      set(hasLine() ? 'stale' : 'write', { kind: 'info', title: 'Preview cancelled', text: 'Nothing was sent to the terminal.' });
+      request.input.focus();
+      return true;
     }
 
     function ask_() {
-      if (phase === 'drafting' || phase === 'sending' || problem || offline || !request.input.value.trim()) return;
-      dictation?.abort();
+      if (phase === 'drafting' || phase === 'sending') return;
+      if (speaking() || problem || offline) return answer();
+      if (!request.input.value.trim()) return answer({ kind: 'warn', title: 'Nothing to preview', text: 'Write an instruction first.' });
       for (const other of forms) if (other !== form) other.suspend('Another tab was previewed since. Preview again.');
       drop();
       id = ++sequence;
-      set('drafting', 'Preparing a preview…');
+      more.open = false;
+      if (document.activeElement === generate) request.input.focus(); // it is disabled now
+      set('drafting');
       send({ t: 'tab-control', action: 'preview', id, w: tab.id, uid: tab.uid, instruction: request.input.value });
     }
     function send_(guard) {
-      if (submit.disabled || phase !== 'review' || !ticket) return;
-      if (now() - shownAt < guard) {
-        message = 'Not sent, because the draft had only just appeared. Read it, then press again.';
-        return render();
-      }
+      if (phase === 'drafting' || phase === 'sending') return;
+      if (speaking() || offline || problem) return answer();
+      if (phase !== 'review' || !ticket) return answer({ kind: 'warn', title: 'Nothing sent', text: 'Preview again before you send this line.' });
+      if (flaw()) return answer();
+      if (now() - shownAt < guard) return answer({ kind: 'warn', title: 'Not sent yet', text: 'The draft had only just appeared. Read it, then press again.' });
       const [mine, once] = [id, ticket];
       ticket = null;
-      dictation?.abort();
-      set('sending', 'Sending…');
+      if (document.activeElement === submit) preview.input.focus();
+      set('sending');
       send({ t: 'tab-control', action: 'send', id: mine, ticket: once, input: preview.input.value });
     }
     function receive(msg) {
       if (id === null || id !== msg.id) return false;
-      if (msg.sent) {
+      if (msg.t === 'tab-control-model') {
+        if (phase !== 'drafting') return true;
+        choosing = '';
+        asked = msg.model;
+        render();
+      } else if (msg.sent) {
         id = original = null;
         request.input.value = preview.input.value = '';
-        const said = `Pasted into ${tab.name}, and pressed Enter.`;
         const had = root.contains(document.activeElement);
-        set('write', said);
+        set('write', { kind: 'ok', title: `Sent to ${tab.name}`, text: 'Pasted, and pressed Enter.' });
         if (inline && had) request.input.focus();
-        onDone?.(said);
+        onDone?.(`Sent to ${tab.name}. Pasted, and pressed Enter.`);
       } else if (msg.error) {
+        const sending = phase === 'sending';
+        const got = PASTED[msg.pasted] ? msg.pasted : 'unknown';
         id = ticket = null;
-        set(hasLine() ? 'stale' : 'write', msg.error);
+        // The cursor can be below the list, which is then no more than "no prompt".
+        const list = CHOICES[msg.code] ?? (choosing && msg.code === 'prompt' ? CHOICES[choice] : null);
+        if (list) choosing = `${sending ? 'Nothing sent' : 'Preview blocked'}. ${list}`;
+        const terminal = Boolean(list) || ['prompt', 'busy'].includes(msg.code);
+        set(hasLine() ? 'stale' : 'write', list && (!sending || got === 'no') ? null : sending
+          ? { kind: 'error', title: PASTED[got], text: msg.error, terminal: terminal || got !== 'no', keep: got !== 'no' }
+          : { kind: msg.asked ? 'error' : 'warn', title: msg.asked ? 'Preview failed. Nothing sent to terminal' : 'Preview blocked', text: msg.error, terminal });
       } else {
         // An edited line is the user's: a newer draft for the same program does
         // not take its place. For another program it would be the wrong one.
@@ -317,6 +443,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
           preview.name.textContent = `${msg.agent ? 'Message to' : 'Command for'} ${msg.program} · ${line.from}`;
         };
         ticket = msg.ticket;
+        choosing = '';
         original = msg.input;
         to = recipient;
         if (mine && same) use(mine, drafted);
@@ -330,7 +457,10 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
         };
         shownAt = now();
         const here = !inline || root.contains(document.activeElement) || document.activeElement === document.body;
-        set('review', !mine ? '' : same ? 'Your edited line was kept.' : 'Another program is there now, so this is a new draft.');
+        set('review', {
+          kind: 'info', title: 'Ready to review',
+          text: !mine ? 'Nothing is sent yet.' : same ? 'Your edited line was kept.' : 'Another program is there now, so this is a new draft.',
+        });
         if (here) preview.input.focus();
         grow();
       }
@@ -347,12 +477,11 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
         original = null;
         preview.input.value = '';
       }
-      set('write', message && phase === 'write' && listening() ? message : '');
+      set('write');
     };
-    const listening = () => Boolean(dictation) && dictation.state() !== 'idle';
     request.input.addEventListener('input', changed);
     preview.input.addEventListener('input', () => {
-      if (phase === 'review') message = '';
+      if (phase === 'review') message = null;
       shownAt = -Infinity; // it was read
       save();
       render();
@@ -363,28 +492,36 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
         if (!act) return;
         e.preventDefault();
         if (e.repeat) return;
+        if (phase === 'sending' || (phase === 'drafting' && act === 'line')) return;
         if (act === 'preview') ask_();
         else if (act === 'send') send_(KEY_GUARD_MS);
-        else {
-          message = `A draft is one line. ${phase === 'review' ? `Press ${key} to paste it and press Enter.` : 'Preview it again to send it.'}`;
-          render();
-        }
+        else answer({ kind: 'warn', title: 'Nothing sent', text: phase === 'review' ? `Press ${key} to paste the line and press Enter.` : 'Preview again before you send this line.' });
       });
     }
+    root.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.isComposing || (phase !== 'drafting' && !e.repeat)) return;
+      e.preventDefault(); // it does not close the dialog, too
+      stop();
+    });
+    show.addEventListener('click', () => {
+      const shown = tab;
+      leave();
+      onTerminal(shown);
+    });
     // Keys are for the form alone, not for the page or the terminal by it.
     for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) root.addEventListener(type, (e) => e.stopPropagation());
     generate.addEventListener('click', ask_);
     submit.addEventListener('click', () => send_(CLICK_GUARD_MS));
     cancel.addEventListener('click', () => {
-      if (phase === 'sending') return;
+      // The second click of a double click is not for what the button is now.
+      if (phase === 'sending' || stop() || now() - stoppedAt < CLICK_GUARD_MS) return;
       if (!inline) {
         discard();
         return onDone?.('');
       }
-      const drafting = phase === 'drafting';
       drop();
-      if (!drafting) original = null;
-      set(hasLine() ? 'stale' : 'write');
+      original = null;
+      set('write', { kind: 'info', title: 'Draft discarded', text: 'Nothing was sent.' });
       request.input.focus();
     });
     function discard() {
@@ -408,8 +545,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
       input.setSelectionRange(at, at);
       changed();
       if (add.length > room) {
-        message = `An instruction has at most ${MAX_INPUT} characters.`;
-        render();
+        answer({ kind: 'warn', title: 'Cut off', text: `An instruction has at most ${MAX_INPUT} characters.` });
       }
     }
     const dictation = Recognition && makeDictation({
@@ -424,8 +560,8 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
         mic.disabled = state === 'stopping' || state === 'checking';
         mic.setAttribute('aria-pressed', String(on));
         mic.classList.toggle('on', on);
-        if (on) message = state === 'stopping' ? 'Writing down the last words…' : detail ? `Hearing: ${detail}` : 'Listening. The words are added to the instruction.';
-        else if (state === 'idle') message = detail || (/^(?:Listening|Hearing|Writing down)/.test(message) ? '' : message);
+        voice = state === 'stopping' ? 'Writing down the last words…' : !on ? '' : detail ? `Hearing: ${detail}` : 'Listening. The words are added to the instruction.';
+        if (state === 'idle' && detail) message = { kind: 'warn', title: 'Dictation stopped', text: detail };
         render();
       },
     });
@@ -434,7 +570,15 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     mic.addEventListener('click', () => {
       if (dictation.state() === 'listening') dictation.stop();
       else if (dictation.state() === 'asking') dictation.abort();
-      else if (phase !== 'sending') dictation.start();
+      else if (phase !== 'sending') {
+        // A draft of what was there before is not good for sending any more, and
+        // one that is still to come is not waited for.
+        if (phase === 'review' || phase === 'drafting') {
+          drop();
+          set(hasLine() ? 'stale' : 'write');
+        }
+        dictation.start();
+      }
       request.input.focus();
     });
     allow.addEventListener('click', () => {
@@ -452,14 +596,20 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
       get uid() { return tab.uid; },
       get tab() { return tab; },
       sending: () => phase === 'sending',
-      receive, suspend, insert, grow,
+      receive, suspend, insert, grow, stop,
       quiet: () => dictation?.abort(),
       sync(next, why) {
         if (next) tab = next; // tmux names a tab after its program
         problem = why;
         if (phase === 'sending') return render(); // the daemon says how it went
         if (problem) suspend(tab.active ? problem : LEFT);
-        else render();
+        if (!problem && choiceNow() !== choice) {
+          choice = choiceNow();
+          choosing = CHOICES[choice] ?? '';
+          // It opened since the terminal was looked at for this draft.
+          if (choice && (phase === 'drafting' || phase === 'review')) return suspend('A list to choose from opened in the terminal.');
+          render();
+        } else if (!problem) render();
       },
       focus() {
         if (root.contains(document.activeElement)) return;
@@ -470,6 +620,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
         if (disposed) return;
         dictation?.abort();
         disposed = true;
+        stopTicking?.();
         save();
         drop();
         forms.delete(form);
@@ -488,12 +639,13 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     title.id = 'tab-control-title';
     const form = makeForm(tab, {
       inline: false,
+      leave: close,
       onDone(said) {
         close();
         if (said) notice(said);
       },
     });
-    const showName = () => (title.textContent = `Give an instruction · ${form.tab.name}`);
+    const showName = () => (title.textContent = `Instruction for ${form.tab.name}`);
     const { sync: syncForm } = form;
     form.sync = (...args) => {
       syncForm(...args);
@@ -504,7 +656,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null, now
     for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) dialog.addEventListener(type, (e) => e.stopPropagation());
     dialog.addEventListener('cancel', (event) => {
       event.preventDefault();
-      if (!form.sending()) close();
+      if (!form.sending() && !form.stop()) close();
     });
     current = { dialog, form };
     document.body.append(dialog);

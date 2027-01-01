@@ -28,7 +28,9 @@
 //                                         windows saved when dtmux last stopped
 //   tracking { w, status }                a tracked tab's state, summary and history
 //                                         (trackStatus in tracker.js)
-//   tab-control { id, ticket, program, agent, input, model } or { id, sent | error }
+//   tab-control { id, ticket, program, agent, input, model } or { id, sent }
+//                                         or { id, error, code?, asked? | pasted? }
+//   tab-control-model { id, model }       the terminal is fine, and the model is asked
 //   taken  {}                             a newer page took this session; this
 //                                         socket closes (code 4001) right after
 //   idle   { session, build, remotes }    the session does not exist but saved
@@ -501,7 +503,7 @@ function bridge(ws, opts) {
   const send = (msg) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
-  const control = makeTabControl({ tmux, send, view: () => view });
+  const control = makeTabControl({ tmux, send, view: () => view, onModel: (msg) => send({ t: 'tab-control-model', ...msg }) });
 
   tmux.on('output', (paneId, data) => {
     if (trackKitty(paneId, data)) {

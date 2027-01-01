@@ -10,7 +10,7 @@ import { shellQuote } from './agent-resume.js';
 import { quote } from './tmux-control.js';
 import { WATCH_FORMAT } from './tmux-watch.js';
 import { REMOTE_OPTION } from './remotes.js';
-import { resumeAsked, resumeFrom } from './agent-exit.js';
+import { endsInKeys, isSessionPicker, resumeAsked, resumeFrom } from './agent-exit.js';
 import { RECENT, recentOf, screenFor } from './screen-text.js';
 import { giveInput, runHere } from './tab-input.js';
 import { DEFAULT_MODEL, modelProblem, requestLocal } from './watcher-ollama.js';
@@ -162,16 +162,24 @@ export async function draftInput({ instruction, program, agent, screen = '', pla
   return { input: keepQuotes(instruction, command), model };
 }
 
+// Of an error, `code` says which it is, for what the page offers then.
 const STALE = 'The tab or program changed. Check the terminal and preview again.';
 const busy = (what) => `${what} is running in this tab. Wait until it is done, or use the terminal.`;
-const EMPTY_PROMPT = 'Start with an empty shell or coding agent prompt in the active tab.';
+const PICKER = 'This tab waits for a choice from a list. Make it in the terminal first.';
+const EMPTY_PROMPT = 'The terminal is not at an empty shell or coding agent prompt. Finish or clear what is there first.';
 const TARGET = [
   '#{window_id}', '#{pane_pid}', '#{pane_current_command}', '#{bracket_paste_flag}',
   '#{window_active}', '#{window_panes}', '#{pane_dead}', '#{pane_in_mode}',
   `#{${REMOTE_OPTION}}`, WATCH_FORMAT,
 ].join('|');
 
-class ControlError extends Error {}
+const CODES = new Map([[STALE, 'stale'], [EMPTY_PROMPT, 'prompt']]);
+class ControlError extends Error {
+  constructor(message, code = CODES.get(message) ?? null) {
+    super(message);
+    this.code = code;
+  }
+}
 
 function emptyComposerPrompt(line, following, cursor) {
   // Ctrl+A can put the cursor back at an empty prompt's position. Codex
@@ -197,7 +205,7 @@ function emptyComposerPrompt(line, following, cursor) {
 // Who gets the input: a shell with nothing running in it, or a coding agent.
 function recipient({ command, running, pid }) {
   const agent = running?.agent || agentOf(command);
-  if (!agent && (running || !/^-?(?:ba|da|k|tc|c|z|fi)?sh$/.test(command))) throw new ControlError(busy(agent || command));
+  if (!agent && (running || !/^-?(?:ba|da|k|tc|c|z|fi)?sh$/.test(command))) throw new ControlError(busy(agent || command), 'busy');
   return { program: agent || command, agent: !!agent, pid: running?.pid || pid };
 }
 
@@ -206,6 +214,9 @@ function recipient({ command, running, pid }) {
 // the cursor's line on, with its colors.
 function promptOf(agent, { x, y, lines: [line = '', ...following] }) {
   if (!/^\d+$/.test(x) || !/^\d+$/.test(y)) throw new ControlError(STALE);
+  // A list to choose from marks its row with the sign of a prompt.
+  const rows = [line, ...following].map((row) => stripVTControlCharacters(row));
+  if (agent && endsInKeys(rows)) throw new ControlError(PICKER, isSessionPicker(rows) ? 'session' : 'item');
   // A shell marker must be the only one on the line. In particular
   // "$ echo $" is unfinished input and ">" can be a continuation prompt.
   const prompt = agent
@@ -269,7 +280,8 @@ async function deliver({ target, format, run }, input) {
 // One outstanding draft per page, consumed *before* any asynchronous work on
 // Send. A reconnect, a cancelled preview or a duplicate click cannot replay it.
 // `run` runs a script on this computer, see tab-input.js.
-export function makeTabControl({ tmux, send, view, draft = draftInput, run = runHere }) {
+// `onModel({ id, model })`: the terminal was looked at, and a model is asked now.
+export function makeTabControl({ tmux, send, view, onModel = () => {}, draft = draftInput, run = runHere }) {
   const model = process.env.DTMUX_CONTROL_MODEL || DEFAULT_MODEL;
   let current;
   function close() {
@@ -296,6 +308,10 @@ export function makeTabControl({ tmux, send, view, draft = draftInput, run = run
         const { target, shown } = await inspect(tmux, view(), request, true, { run, recent: true });
         if (current !== request) return;
         const known = target.agent ? null : resumeDraft(msg.instruction, shown);
+        if (!known) {
+          request.asked = true;
+          onModel({ id, model });
+        }
         const { input, model: source, resume } = known ?? await draft(
           { instruction: msg.instruction, program: target.program, agent: target.agent, screen: screenFor(shown) },
           { model, signal: request.controller.signal },
@@ -312,14 +328,16 @@ export function makeTabControl({ tmux, send, view, draft = draftInput, run = run
         close();
         const error = err.code === 'EBUSY' ? 'The local model is busy. Try again shortly.'
           : 'Could not draft a line. ' + modelProblem(err.code, model);
-        reply({ error: err instanceof ControlError ? err.message : error });
+        // `asked`: it got as far as the model. Else it was stopped before that.
+        const refused = err instanceof ControlError;
+        reply({ error: refused ? err.message : request.asked ? error : 'Could not read the terminal. Try again.', ...(refused && err.code ? { code: err.code } : {}), asked: Boolean(request.asked) });
       }
       return;
     }
     if (action !== 'send') return;
     const request = current;
     if (!request?.ticket || request.id !== id || request.ticket !== msg.ticket || Date.now() > request.expires)
-      return reply({ error: 'Preview this request again before sending.' });
+      return reply({ error: 'Preview this request again before sending.', pasted: 'no' });
     request.sending = true;
     let pasted = false;
     let entering = false;
@@ -346,7 +364,9 @@ export function makeTabControl({ tmux, send, view, draft = draftInput, run = run
       const error = entering && !(err instanceof ControlError) ? 'Text was pasted, but it is not known whether Enter got through. Check the tab before doing anything else.'
         : pasted ? 'Text was pasted, but Enter was not pressed. Check the tab before pressing Enter.'
         : err instanceof ControlError ? err.message : 'It is not known whether the text was pasted. Enter was not pressed. Check the tab before trying again.';
-      if (current === request) reply({ error });
+      // Whether the text is in the terminal, and Enter was surely not pressed.
+      const got = entering && !(err instanceof ControlError) ? 'unknown' : pasted ? 'yes' : err instanceof ControlError ? 'no' : 'unknown';
+      if (current === request) reply({ error, pasted: got, ...(err instanceof ControlError && err.code ? { code: err.code } : {}) });
     } finally {
       if (current === request) close();
     }

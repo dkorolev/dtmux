@@ -286,6 +286,11 @@ test('the first summary may come before the recorder has made its directory', { 
     assert.deepEqual([trackStatus('early-uid').state, trackStatus('early-uid').error, trackStatus('early-uid').retryAt], ['idle', 'Ollama does not answer.', 99]);
     w.onUpdate('early-uid/0-2', { state: 'idle', summary: 'over', model: 'rules', updatedAt: 5 });
     assert.deepEqual([trackStatus('early-uid').error, trackStatus('early-uid').retryAt], [null, null]);
+    // A list that the agent shows is told of for as long as it is there.
+    w.onUpdate('early-uid/0-2', { state: 'idle', summary: 'over', model: 'rules', updatedAt: 5, choice: 'session' });
+    assert.equal(trackStatus('early-uid').choice, 'session');
+    w.onUpdate('early-uid/0-2', { state: 'idle', summary: 'over', model: 'rules', updatedAt: 5, choice: 'made-up' });
+    assert.equal(trackStatus('early-uid').choice, null);
     await until('the error', () => trackStatus('early-uid').historyError);
     fs.rmdirSync(file);
     fs.renameSync(file + '.kept', file);

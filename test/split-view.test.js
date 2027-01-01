@@ -12,12 +12,15 @@ const { makeTabViews } = await import('../public/tab-views.js');
 
 const DRAFT = { ticket: 'T1', program: 'zsh', agent: false, input: 'make test', model: 'small' };
 
+const shown = (e) => !e || (!e.hidden && shown(e.parent));
 function setup({ mac = true, Recognition = null } = {}) {
   const sent = [];
   const notices = [];
   const statuses = { one: {}, two: {} };
   let now = 10_000;
-  const control = makeTabControl({ send: (m) => sent.push(m), focus() {}, notice: (n) => notices.push(n), statusOf: (t) => statuses[t.uid], now: () => now, mac, Recognition, lang: 'en-US' });
+  const ticks = new Set();
+  const terminals = [];
+  const control = makeTabControl({ send: (m) => sent.push(m), focus() {}, notice: (n) => notices.push(n), statusOf: (t) => statuses[t.uid], now: () => now, every: (fn) => (ticks.add(fn), () => ticks.delete(fn)), onTerminal: (t) => terminals.push(t.uid), mac, Recognition, lang: 'en-US' });
   const tab = (n, uid, active, more) => ({ id: `@${n}`, uid, name: uid, tracked: true, active, ...more });
   const state = (active = 'one', more = {}) => ({ windows: [tab(1, 'one', active === 'one', more), tab(2, 'two', active === 'two')], panes: [{ id: '%1', window: '@1' }, { id: '%2', window: '@2' }] });
   const inline = (uid = 'one', s = state(uid)) => {
@@ -29,8 +32,8 @@ function setup({ mac = true, Recognition = null } = {}) {
     const [request, preview] = root.all((e) => e.tag === 'textarea');
     return {
       root, request, preview,
-      button: (text) => root.all((e) => e.tag === 'button' && e.textContent === text && !e.hidden)[0],
-      status: () => root.all((e) => e.classList.contains('status'))[0].textContent,
+      button: (text) => root.all((e) => e.tag === 'button' && e.textContent === text && shown(e))[0],
+      status: () => root.all((e) => e.classList.contains('outcome'))[0].textContent,
       type(field, text) {
         field.focus();
         field.value = text;
@@ -39,7 +42,7 @@ function setup({ mac = true, Recognition = null } = {}) {
       enter: (field, more = {}) => field.fire('keydown', { key: 'Enter', metaKey: true, ctrlKey: false, ...more }),
     };
   };
-  return { control, sent, notices, statuses, state, inline, parts, pass: (ms) => (now += ms), of: (action) => sent.filter((m) => m.action === action) };
+  return { control, sent, notices, ticks, terminals, tick: (ms) => { now += ms; for (const fn of [...ticks]) fn(); }, statuses, state, inline, parts, pass: (ms) => (now += ms), of: (action) => sent.filter((m) => m.action === action) };
 }
 
 test('Enter alone is a new line, and never previews or sends while composing or with other keys', () => {
@@ -74,7 +77,7 @@ for (const kind of ['a split tab', 'the dialog']) {
     assert.equal(document.activeElement, f.preview);
     // The second click of a double click, and the same keys held or hit again.
     f.button('Paste + Enter').fire('click');
-    assert.match(f.status(), /^Not sent, .* press again\.$/);
+    assert.match(f.status(), /^Not sent yet\. .* press again\.$/);
     f.enter(f.preview);
     s.pass(300);
     f.button('Paste + Enter').fire('click');
@@ -84,11 +87,11 @@ for (const kind of ['a split tab', 'the dialog']) {
     assert.equal(s.of('send').length, 0);
     f.enter(f.preview);
     f.enter(f.preview);
-    f.root.all((x) => x.textContent === 'Paste + Enter' && x.tag === 'button')[0].fire('click');
+    f.button('Sending…').fire('click');
     assert.deepEqual(s.of('send'), [{ t: 'tab-control', action: 'send', id, ticket: 'T1', input: 'make test' }]);
     s.control.onMessage({ id, sent: true });
     assert.equal(f.request.value, '');
-    assert.match(kind === 'a split tab' ? f.status() : s.notices.at(-1), /^Pasted into one, and pressed Enter\.$/);
+    assert.match(kind === 'a split tab' ? f.status() : s.notices.at(-1), /^Sent to one\. Pasted, and pressed Enter\.$/);
     s.control.close();
   });
 }
@@ -102,13 +105,13 @@ test('an edited draft can be sent at once, and is checked first', () => {
   f.type(f.preview, 'make\ntest');
   f.enter(f.preview);
   assert.equal(s.of('send').length, 0);
-  assert.equal(f.status(), 'Use one line of plain text.');
+  assert.equal(f.status(), 'Not ready to send. Use one line of plain text.');
   f.type(f.preview, 'make test -j2');
   f.enter(f.preview);
   assert.equal(s.of('send')[0].input, 'make test -j2');
   // It did not get there: the texts stay, the approval does not.
-  s.control.onMessage({ id: s.of('send')[0].id, error: 'The tab or program changed.' });
-  assert.deepEqual([f.request.value, f.preview.value, f.status()], ['run the tests', 'make test -j2', 'The tab or program changed.']);
+  s.control.onMessage({ id: s.of('send')[0].id, error: 'The tab or program changed.', pasted: 'no', code: 'stale' });
+  assert.deepEqual([f.request.value, f.preview.value, f.status()], ['run the tests', 'make test -j2', 'Nothing sent. The tab or program changed.']);
   f.enter(f.preview);
   assert.equal(s.of('send').length, 1);
   // The edited line is kept for the same program, and there is a way out of it.
@@ -132,7 +135,7 @@ test('an edited message for an agent is not what a shell gets after it left', ()
   s.control.onMessage({ id: s.of('preview')[0].id, ...DRAFT, agent: true, program: 'Claude Code', input: 'fix it', own: true });
   f.type(f.preview, 'fix it; rm the old one');
   f.enter(f.preview);
-  s.control.onMessage({ id: s.of('send')[0].id, error: 'The tab or program changed.' });
+  s.control.onMessage({ id: s.of('send')[0].id, error: 'The tab or program changed.', pasted: 'no', code: 'stale' });
   f.button('Preview again').fire('click');
   s.control.onMessage({ id: s.of('preview').at(-1).id, ...DRAFT });
   assert.equal(f.preview.value, 'make test');
@@ -231,15 +234,15 @@ test('the terminal and the panel share the page without overlap, at any size', (
 test('each tab keeps its view across a reload, and its header goes back to the one it had', () => {
   const data = new Map([['old', '["a"]']]);
   const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
-  let views = makeTabViews(storage, 'new', 'old');
+  let views = makeTabViews(() => storage, 'new', 'old');
   assert.deepEqual([views.of('a'), views.of('b'), views.other('a'), views.other('b')], ['summary', 'terminal', 'terminal', 'summary']);
   views.set('b', 'split');
   views.set('b', views.other('b'));
-  views = makeTabViews(storage, 'new', 'old');
+  views = makeTabViews(() => storage, 'new', 'old');
   assert.deepEqual([views.of('a'), views.of('b'), views.other('b')], ['summary', 'terminal', 'split']);
   for (const bad of ['[]', '{"x":{"view":"y"}}', '{']) {
     data.set('new', bad);
-    assert.equal(makeTabViews(storage, 'new', 'none').of('x'), 'terminal');
+    assert.equal(makeTabViews(() => storage, 'new', 'none').of('x'), 'terminal');
   }
 });
 
@@ -256,6 +259,16 @@ function speech({ local = true, answer = 'available' } = {}) {
   return { Recognition, started: () => made.filter((r) => r.started) };
 }
 const tick = () => new Promise((r) => setImmediate(r));
+
+test('a browser that refuses its storage still remembers the views while the page is open', () => {
+  const denied = Object.assign(new Error('denied'), { name: 'SecurityError' });
+  for (const storage of [() => { throw denied; }, () => null, () => ({ getItem() { throw denied; }, setItem() { throw denied; } })]) {
+    const views = makeTabViews(storage, 'new', 'old');
+    assert.equal(views.of('a'), 'terminal');
+    views.set('a', 'split');
+    assert.deepEqual([views.of('a'), views.other('a')], ['split', 'terminal']);
+  }
+});
 
 test('speech is only recognized elsewhere after a yes, each time, and nothing is downloaded', async () => {
   // `available` without `processLocally` would be ignored by the browser.
@@ -287,7 +300,7 @@ test('speech is only recognized elsewhere after a yes, each time, and nothing is
 
 test('dictation is stopped by leaving, adds text that can be edited, and sends nothing', async () => {
   const { Recognition, started } = speech();
-  for (const leave of ['switch', 'dispose', 'hidden', 'preview']) {
+  for (const leave of ['switch', 'dispose', 'hidden']) {
     const s = setup({ Recognition });
     const f = s.inline();
     f.type(f.request, 'please');
@@ -299,7 +312,6 @@ test('dictation is stopped by leaving, adds text that can be edited, and sends n
     assert.equal(s.sent.length, 0);
     if (leave === 'switch') s.control.suspend(LEFT);
     if (leave === 'dispose') f.form.dispose();
-    if (leave === 'preview') f.enter(f.request);
     if (leave === 'hidden') {
       document.visibilityState = 'hidden';
       document.fire('visibilitychange');
@@ -319,4 +331,187 @@ test('dictation is stopped by leaving, adds text that can be edited, and sends n
   assert.match(f.status(), /does not allow[\s\S]*Dictation of your Mac/);
   assert.ok(f.button('Dictate'));
   assert.equal(setup().inline().button('Dictate'), undefined);
+});
+
+test('while it listens nothing can be previewed or sent, and no draft from before is left to send', async () => {
+  const { Recognition, started } = speech();
+  const s = setup({ Recognition });
+  const f = s.inline();
+  const all = (text) => f.root.all((e) => e.tag === 'button' && e.textContent === text)[0];
+  const refused = () => {
+    const [n, m] = [s.of('preview').length, s.of('send').length];
+    s.pass(1000);
+    for (const field of [f.request, f.preview]) f.enter(field);
+    for (const text of ['Preview', 'Preview again', 'Paste + Enter']) all(text)?.fire('click');
+    assert.deepEqual([s.of('preview').length, s.of('send').length], [n, m]);
+    assert.equal((all('Preview') ?? all('Preview again')).disabled, true);
+    assert.match(f.root.textContent, /Stop dictation and review the text/);
+  };
+  f.type(f.request, 'resume Claude');
+  f.enter(f.request);
+  const { id } = s.of('preview')[0];
+  s.control.onMessage({ id, ...DRAFT });
+  f.button('Dictate').fire('click');
+  refused(); // checking
+  await tick();
+  const rec = started().at(-1);
+  assert.deepEqual(s.of('cancel').map((m) => m.id), [id]);
+  rec.hear('only if safe', false);
+  assert.match(f.status(), /^Hearing: only if safe\. Stop dictation/);
+  refused();
+  f.button('Stop').fire('click');
+  refused(); // the last words are still to come
+  rec.hear('only if safe');
+  rec.onend();
+  assert.equal(f.request.value, 'resume Claude only if safe');
+  assert.equal(s.of('preview').length, 1, 'nothing was waiting');
+  f.enter(f.request);
+  assert.equal(s.of('preview').at(-1).instruction, 'resume Claude only if safe');
+  // A draft that is under way when it starts to listen does not show up.
+  f.button('Dictate').fire('click');
+  await tick();
+  s.control.onMessage({ id: s.of('preview').at(-1).id, ...DRAFT });
+  s.control.onMessage({ id: s.of('preview').at(-1).id, error: 'The local model is busy.' });
+  assert.match(f.status(), /^Listening/);
+  refused();
+  started().at(-1).onend();
+  assert.equal(f.button('Preview').disabled, false);
+  // Asking first is no different.
+  const other = setup({ Recognition: speech({ answer: 'downloadable' }).Recognition });
+  const g = other.inline();
+  g.type(g.request, 'x');
+  g.button('Dictate').fire('click');
+  await tick();
+  g.enter(g.request);
+  assert.equal(other.sent.length, 0);
+  g.button('Do not use it').fire('click');
+  g.enter(g.request);
+  assert.equal(other.of('preview').length, 1);
+});
+
+test('every press is answered at once: checking, thinking with the seconds, and a way out', () => {
+  const s = setup();
+  const f = s.inline();
+  const busy = () => f.root.all((e) => e.classList.contains('busy') && shown(e)).map((e) => e.textContent);
+  f.enter(f.request);
+  assert.match(f.status(), /^Nothing to preview\. Write an instruction first\.$/);
+  f.type(f.request, 'run the tests');
+  assert.equal(f.status(), '');
+  f.button('Preview').fire('click');
+  const [{ id }] = s.of('preview');
+  assert.deepEqual([busy(), f.root.attributes['aria-busy']], [['Checking…'], 'true']);
+  assert.equal(f.button('Checking…').disabled, true);
+  s.control.onMessage({ t: 'tab-control-model', id, model: 'small' });
+  assert.deepEqual([busy(), f.status()], [['Thinking…'], 'small is drafting the line. Nothing is sent to it yet.']);
+  s.tick(4200);
+  assert.deepEqual(busy(), ['Thinking… 4s']);
+  assert.doesNotMatch(f.status(), /4s/, 'not read out every second');
+  s.tick(9000);
+  assert.match(f.status(), /longer than usual/);
+  f.enter(f.request);
+  assert.equal(s.of('preview').length, 1);
+  assert.ok(f.request.fire('keydown', { key: 'Escape' }).prevented);
+  assert.deepEqual([s.of('cancel').map((m) => m.id), s.ticks.size, f.request.value, f.root.attributes['aria-busy']], [[id], 0, 'run the tests', 'false']);
+  assert.match(f.status(), /^Preview cancelled\./);
+  s.control.onMessage({ id, ...DRAFT }); // late
+  assert.equal(f.button('Paste + Enter'), undefined);
+  // No answer at all.
+  f.enter(f.request);
+  s.tick(61_000);
+  assert.match(f.status(), /^Preview timed out\. Nothing was sent/);
+  // Cancel stops the draft. Its second click does not throw a line away.
+  f.enter(f.request);
+  s.control.onMessage({ id: s.of('preview').at(-1).id, ...DRAFT });
+  f.type(f.preview, 'make test -j2');
+  s.control.suspend(LEFT);
+  f.enter(f.preview);
+  assert.match(f.status(), /^Nothing sent\. Preview again/);
+  f.button('Preview again').fire('click');
+  const cancel = f.button('Cancel');
+  cancel.fire('click');
+  cancel.fire('click');
+  assert.equal(f.preview.value, 'make test -j2');
+});
+
+test('how sending went is said as far as it is known', () => {
+  for (const [answer, said, terminal] of [
+    [{ error: 'Why.', pasted: 'no' }, /^Nothing sent\. Why\./, false],
+    [{ error: 'Why.', pasted: 'yes' }, /^Pasted, but not submitted\. Why\./, true],
+    [{ error: 'Why.', pasted: 'unknown' }, /^Check the terminal\. Why\./, true],
+    [{ error: 'Why.' }, /^Check the terminal\./, true],
+    [null, /^Check the terminal\. There was no answer in time/, true],
+  ]) {
+    const s = setup();
+    const f = s.inline();
+    f.type(f.request, 'x');
+    f.enter(f.request);
+    const [{ id }] = s.of('preview');
+    s.control.onMessage({ id, ...DRAFT });
+    s.pass(1000);
+    f.enter(f.preview);
+    assert.ok(f.button('Sending…').disabled);
+    assert.equal(f.button('Cancel'), undefined);
+    if (answer) s.control.onMessage({ id, ...answer });
+    else s.tick(61_000);
+    assert.match(f.status(), said);
+    assert.equal(Boolean(f.button('Show terminal')), terminal);
+    assert.deepEqual([f.request.value, f.preview.value, s.of('send').length], ['x', 'make test', 1]);
+  }
+  const s = setup();
+  const f = s.inline();
+  f.type(f.request, 'x');
+  f.enter(f.request);
+  s.control.onMessage({ id: 1, error: 'The model took too long.', asked: true });
+  assert.equal(f.status(), 'Preview failed. Nothing sent to terminal. The model took too long.');
+});
+
+test('a list in the terminal is told of before Preview, or else after it, with the way there', () => {
+  const s = setup();
+  const f = s.inline();
+  const primary = () => f.root.all((e) => e.tag === 'button' && e.classList.contains('primary') && shown(e)).map((e) => e.textContent);
+  const status = (choice) => {
+    s.statuses.one = { choice };
+    s.control.refresh(s.state().windows[0], s.state());
+  };
+  f.type(f.request, 'resume the last one');
+  // Not known yet: the daemon says so, and no model was asked.
+  f.enter(f.request);
+  s.control.onMessage({ id: 1, error: 'This tab waits for a choice from a list.', code: 'session', asked: false });
+  assert.equal(f.status(), 'Preview blocked. Choose a session in the terminal. Your instruction stays here.');
+  assert.deepEqual(primary(), ['Show terminal']);
+  f.button('Show terminal').fire('click');
+  assert.deepEqual([s.terminals, f.request.value], [['one'], 'resume the last one']);
+  status('session');
+  status(null);
+  assert.deepEqual([f.status(), primary()], ['', ['Preview']]);
+  status('item');
+  assert.match(f.status(), /^Choose an item in the terminal\./);
+  assert.equal(s.of('preview').length, 1, 'nothing was asked');
+  f.button('Check again').fire('click');
+  s.control.onMessage({ id: 2, error: 'Not at an empty prompt.', code: 'prompt', asked: false });
+  assert.match(f.status(), /^Preview blocked\. Choose an item in the terminal\./);
+  // The status can be behind: one can look again, and go on.
+  f.button('Check again').fire('click');
+  s.control.onMessage({ id: 3, ...DRAFT });
+  status('item');
+  assert.ok(f.button('Paste + Enter'));
+  status(null);
+  status('item');
+  assert.equal(f.button('Paste + Enter'), undefined, 'it opened since');
+  assert.equal(s.of('cancel').at(-1).id, 3);
+  // Being told to wait is no list.
+  s.statuses.one = { state: 'waiting' };
+  s.control.refresh(s.state().windows[0], s.state());
+  assert.equal(f.button('Check again'), undefined);
+  // The dialog closes, and has the text again.
+  const d = setup();
+  d.statuses.one = { choice: 'session' };
+  d.control.ask(d.state().windows[0], d.state());
+  const g = d.parts(document.body.children.at(-1));
+  g.type(g.request, 'keep me');
+  g.button('Show terminal').fire('click');
+  assert.deepEqual([d.control.isOpen(), d.terminals], [false, ['one']]);
+  d.control.ask(d.state().windows[0], d.state());
+  assert.equal(d.parts(document.body.children.at(-1)).request.value, 'keep me');
+  d.control.close();
 });

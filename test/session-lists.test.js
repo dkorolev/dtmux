@@ -44,6 +44,7 @@ test('a tab with such a list waits for a choice, and no title leaves it', async 
     const updates = await look(t, agent === 'Codex' ? 'codex' : 'claude', screen(name));
     assert.deepEqual(updates.map((u) => [u.state, u.summary]), [['waiting', `${agent} is waiting for you to choose a session to resume.`]], name);
     assert.doesNotMatch(JSON.stringify(updates), TITLES, name);
+    assert.equal(updates[0].choice, 'session', name);
   }
   // Rows above the screen are from before it.
   const rows = screen('claude-sessions-53');
@@ -63,4 +64,11 @@ test('a list that was closed says nothing, and the work under it is told', async
   assert.equal(updates.at(-1).state, 'idle');
   assert.match(updates.at(-1).summary, /14 tests passed/);
   assert.doesNotMatch(JSON.stringify(updates), TITLES);
+});
+
+test('another list that an agent shows is told of as one, and a prompt as none', async (t) => {
+  const asks = ['⏺ Which database?', '', '❯ 1. Postgres', '  2. Redis', '', 'Enter to select · ↑/↓ to navigate · Esc to cancel'];
+  assert.equal((await look(t, 'claude', asks)).at(-1).choice, 'item');
+  assert.equal((await look(t, 'zsh', asks)).at(-1).choice, undefined);
+  assert.equal((await look(t, 'claude', ['⏺ Saved the report.', '', '─'.repeat(30), '❯ ', '─'.repeat(30)])).at(-1).choice, undefined);
 });
