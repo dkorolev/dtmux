@@ -1,6 +1,8 @@
 // A step of a tracked tab, played from its recording next to where it is told.
-// Pointing at a step shows it, for as long as the pointer is there or on it. A
-// click, a tap or a key on its time keeps it open, to pause, seek and scroll.
+// Pointing at a step shows it, for as long as the pointer is there or on it: the
+// whole screen at once, so that it is plain where something happens. A click, a
+// tap or a key on its time or on it opens it over the page, as large as fits,
+// to pause, seek and scroll.
 //
 // It is read-only: the daemon cuts out the clip (server/step-replay.js), and
 // nothing done here reaches a terminal. While it only shows, it takes no focus.
@@ -13,7 +15,8 @@ const GAP = 8;
 const CHROME = 92; // the lines above and below the screen
 const CELL_W = 0.605; // of the font's size
 const CELL_H = 1.25;
-const FONT = { least: 9, most: 13 }; // px: smaller cannot be read, so less is shown
+const FONT = { least: 9, most: 13, open: 22 }; // px: smaller cannot be read, so less is shown. `open`: over the page
+const EDGE = 24; // around it when it is open
 const LONG = [[10, 1], [25, 2], [60, 3]]; // seconds to play, up to which at what speed
 
 let loading = null;
@@ -45,8 +48,8 @@ export function placeReplay(r, page, want) {
 }
 
 // The size of its text and of what is seen of the screen. `whole`: all of it at once.
-export function sizeReplay({ columns, rows }, { w, h }, whole = false) {
-  const font = whole ? Math.min(FONT.most, w / (columns * CELL_W), h / (rows * CELL_H)) : Math.max(FONT.least, Math.min(FONT.most, w / (columns * CELL_W)));
+export function sizeReplay({ columns, rows }, { w, h }, whole = false, most = FONT.most) {
+  const font = whole ? Math.min(most, w / (columns * CELL_W), h / (rows * CELL_H)) : Math.max(FONT.least, Math.min(most, w / (columns * CELL_W)));
   return { font: Math.floor(font * 100) / 100, w: Math.min(w, Math.ceil(columns * CELL_W * font) + 2), h: Math.min(h, Math.ceil(rows * CELL_H * font) + 2) };
 }
 
@@ -109,10 +112,19 @@ export function makeStepReplay({ send, focus = () => {}, load = loadPlayer }) {
   function arrange() {
     const { box, anchor, player, whole } = shown;
     const page = { w: window.innerWidth, h: window.innerHeight };
-    const most = { w: Math.min(720, page.w - 2 * GAP), h: 380 };
     const size = player?.getState().dimensions;
-    const want = size ? sizeReplay(size, most) : { w: Math.min(520, most.w), h: 240 };
-    const at = placeReplay(anchor.getBoundingClientRect(), page, { w: Math.max(want.w, Math.min(340, most.w)), h: want.h });
+    let at;
+    if (shown.pinned) {
+      // Over the page, and no wider than what it shows at its largest.
+      const all = { w: page.w - 2 * EDGE, h: Math.max(80, page.h - 2 * EDGE - CHROME) };
+      const want = size ? sizeReplay(size, all, whole, FONT.open) : all;
+      const w = Math.max(want.w, Math.min(340, all.w));
+      at = { left: Math.round((page.w - w) / 2), top: Math.max(GAP, Math.round((page.h - want.h - CHROME) / 2)), w, h: want.h };
+    } else {
+      const most = { w: Math.min(900, page.w - 2 * GAP), h: 520 };
+      const want = size ? sizeReplay(size, most, whole) : { w: Math.min(640, most.w), h: 320 };
+      at = placeReplay(anchor.getBoundingClientRect(), page, { w: Math.max(want.w, Math.min(340, most.w)), h: want.h });
+    }
     Object.assign(box.style, { left: `${at.left}px`, top: at.top === undefined ? 'auto' : `${at.top}px`, bottom: at.bottom === undefined ? 'auto' : `${at.bottom}px`, width: `${at.w}px` });
     shown.room = { w: at.w - 2, h: at.h };
     shown.mount.style.minHeight = player ? '' : `${at.h}px`;
@@ -120,10 +132,10 @@ export function makeStepReplay({ send, focus = () => {}, load = loadPlayer }) {
   }
   function fit(whole) {
     const { box, mount, player, room } = shown;
-    const { font } = sizeReplay(player.getState().dimensions, room, whole);
+    const { font, h } = sizeReplay(player.getState().dimensions, room, whole, shown.pinned ? FONT.open : FONT.most);
     box.style.setProperty('--step-font', `${font}px`);
     const screen = mount.querySelector('.sp-screen-box');
-    screen.style.height = `${sizeReplay(player.getState().dimensions, room, whole).h}px`;
+    screen.style.height = `${h}px`;
     wheel();
   }
   // Up and down scrolls the screen where not all of it is seen, and else seeks too.
@@ -146,7 +158,7 @@ export function makeStepReplay({ send, focus = () => {}, load = loadPlayer }) {
     stay();
     Object.assign(shown, { pinned: true, byKey });
     shown.box.classList.add('pinned');
-    if (shown.player) wheel();
+    arrange(); // it is larger now
     // What is typed from here on is for it. While it only showed, it was not.
     (shown.player?.root ?? shown.box).focus({ preventScroll: true });
   }
@@ -164,17 +176,18 @@ export function makeStepReplay({ send, focus = () => {}, load = loadPlayer }) {
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', `Replay: ${step.title}`);
     const head = el('div', 'head');
-    const whole = button('Whole screen', 'All of the screen at once, however small', () => {
+    const whole = button('Readable', 'Larger text, and the part of the screen where something happens', () => {
       shown.whole = !shown.whole;
       shown.following = true;
       whole.textContent = shown.whole ? 'Readable' : 'Whole screen';
+      whole.title = shown.whole ? 'Larger text, and the part of the screen where something happens' : 'All of the screen at once, however small';
       if (!shown.player) return;
-      fit(shown.whole);
+      arrange();
       follow(shown.player.getState());
     });
     const shut = button('✕', 'Close (Esc)', () => close());
     shut.setAttribute('aria-label', 'Close');
-    head.append(el('strong', '', step.title), el('span', 'hint', 'Click to keep it open'), whole, shut);
+    head.append(el('strong', '', step.title), el('span', 'hint', 'Click to open it large'), whole, shut);
     const mount = el('div', 'mount');
     const said = el('p', 'said');
     said.setAttribute('role', 'status');
@@ -197,7 +210,7 @@ export function makeStepReplay({ send, focus = () => {}, load = loadPlayer }) {
     box.addEventListener('pointerenter', stay);
     box.addEventListener('pointerleave', () => shown && !shown.pinned && leave());
 
-    const mine = (shown = { anchor, chip, box, mount, said, w: step.w, q: ++asked, top: anchor.getBoundingClientRect().top, following: true, whole: false, pinned: false, answered: false });
+    const mine = (shown = { anchor, chip, box, mount, said, w: step.w, q: ++asked, top: anchor.getBoundingClientRect().top, following: true, whole: true, pinned: false, answered: false });
     chip.setAttribute('aria-expanded', 'true');
     document.body.append(box);
     arrange();
@@ -241,7 +254,7 @@ export function makeStepReplay({ send, focus = () => {}, load = loadPlayer }) {
     arrange();
     player.subscribe((state, meta) => {
       if (shown !== mine) return;
-      if (meta.resized) fit(mine.whole);
+      if (meta.resized) arrange();
       follow(state);
     });
     if (mine.pinned && mine.box === document.activeElement) player.root.focus({ preventScroll: true });
