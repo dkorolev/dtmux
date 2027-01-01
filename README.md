@@ -11,6 +11,7 @@ bin/dtmux.js restart --full   # save the windows as dotted tabs, end tmux, start
 bin/dtmux.js kill       # stop it gently; its tmux sessions end with it
 bin/dtmux.js status
 bin/dtmux.js config     # validate ~/.dtmux.yaml, print the effective config
+bin/dtmux.js mcp        # serve the summaries of tracked tabs to an MCP client
 ```
 
 `npm link` puts `dtmux` on your PATH.
@@ -540,6 +541,68 @@ them. Delete a tab's folder yourself if you no longer want its history. If a
 summary cannot be written, the summary view says so, dtmux tries again, and the
 recording goes on.
 
+### Read summaries over MCP
+
+`dtmux mcp` lets an MCP client on this computer read the summaries of open and
+closed tabs. It works while the daemon is stopped. Add it to your client's
+configuration as a local stdio server.
+
+```json
+{
+  "mcpServers": {
+    "dtmux": {
+      "command": "dtmux",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Use the full path of `dtmux` if your client does not find it. If you run dtmux
+with your own `DTMUX_STATE_DIR` or `DTMUX_TMUX_SOCKET`, set the same variables
+in the server's `env`.
+
+| Tool            | What it returns                                                |
+| --------------- | -------------------------------------------------------------- |
+| `list_tabs`     | Tabs with their name, directory, status and latest summary, most recently active first or by ID. Filter by `query` or `status` |
+| `get_summaries` | One tab's summaries, newest or oldest first. Filter by `since`, `until`, `states`, `source` or `text`. Records from earlier versions can have the state `done` |
+
+A coding agent's summary can also have a `report` with `done`, `decisions`,
+`open`, `next`, `agent`, `agent_model`, `quota` and `context`. The last four are
+from the time of that summary. `source` is what wrote the summary.
+
+A tab on a remote machine also has `machine` and `last_contact_at`. Anything that
+happened on the machine after that time is not in its summaries yet.
+
+Both return pages. Pass `next_cursor` as `cursor` to the same tool to continue.
+`get_summaries` stops a long search early and says so with `search_incomplete`,
+and `next_cursor` continues that too. It also returns a `newer_cursor`. Keep it
+and pass it to `get_summaries` later to get only the summaries added since.
+
+To go through every tab, call `list_tabs` with `order` set to `tab_id`. In the
+default order, a tab that gets a summary between two pages moves to the front
+and can be missed. IDs never change, so every tab that had a summary when you
+started is listed once. A cursor keeps the order it came from.
+
+```json
+{ "order": "tab_id", "limit": 100 }
+```
+
+These `get_summaries` arguments find the failures of one tab since a given time.
+
+```json
+{
+  "tab_id": "<id from list_tabs>",
+  "states": ["error"],
+  "since": "2026-12-30T09:00:00Z",
+  "limit": 50
+}
+```
+
+The server is read-only and opens no network port. It cannot control a terminal
+and never returns recordings. Summaries describe terminal output, so a client
+that sends them to a hosted model shares that information.
+
 ### Local model
 
 Summaries work without a model by using fixed rules. For better ones, install
@@ -804,7 +867,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 
 | Path                       | Role                                                 |
 | -------------------------- | ---------------------------------------------------- |
-| `bin/dtmux.js`             | CLI: start, kill, status, config                     |
+| `bin/dtmux.js`             | CLI: start, kill, status, config, mcp                |
 | `bin/entry.js`             | dispatch inside the single binary                    |
 | `script/build-binary.mjs`  | builds that binary                                   |
 | `server/daemon.js`         | the detached process; gentle shutdown on SIGTERM     |
@@ -815,6 +878,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/tmux-session.js`   | bridges one browser connection to a tmux session     |
 | `server/tracker.js`        | starts and follows recordings and tells the watcher  |
 | `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
+| `server/mcp.js`            | `dtmux mcp`, stored summaries for an MCP client      |
 | `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
 | `server/cast-reader.js`    | reads those files while they are written             |
 | `server/remote-recorder.py` | records a tracked remote tab, on its machine         |

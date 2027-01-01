@@ -20,7 +20,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { RECORDINGS_DIR } from './paths.js';
-import { SummaryLog, readTail } from './summary-store.js';
+import { SummaryLog, readTail, writeTab, GAP, isGap } from './summary-store.js';
 import { TMUX_BIN, TMUX_SOCKET, tmuxArgs, quote } from './tmux-control.js';
 import { recorderExec } from './locate.js';
 import { CastTail, readRecent, listCasts } from './cast-reader.js';
@@ -161,9 +161,11 @@ const LIST_FORMAT = [
   '#{pane_dead}',
   '#{pane_current_command}',
   '#{pane_current_path}',
+  '#{session_name}',
   REMOTE_FORMAT,
   '#{@dtmux_connecting}',
   `#{${STAGE_OPTION}}`,
+  '#{window_name}',
   '#{pane_title}',
 ].join('\t');
 
@@ -180,10 +182,10 @@ function parseTracked(out) {
   const panes = new Map(); // a linked window is listed once per session
   for (const line of out.split('\n')) {
     if (!line) continue;
-    const [paneId, windowId, tracked, rec, uid, pipe, recError, cols, rows, active, dead, command, cwd, remote, connecting, stage, ...title] = line.split('\t');
+    const [paneId, windowId, tracked, rec, uid, pipe, recError, cols, rows, active, dead, command, cwd, session, remote, connecting, stage, name, ...title] = line.split('\t');
     if (tracked !== '1' && !rec) continue;
     panes.set(paneId, {
-      paneId, windowId, uid, rec, command, cwd,
+      paneId, windowId, uid, rec, command, cwd, session, name,
       tracked: tracked === '1',
       remote: parseRemote(remote),
       connecting: connecting === '1',
@@ -235,8 +237,6 @@ export function addToHistory(history, entry) {
 }
 
 // Said where the machine no longer had what came next.
-const GAP = 'Part of the recording was lost before it could be copied from the machine.';
-const isGap = (e) => e.state === 'unavailable' && e.summary === GAP;
 
 // Which screen of a recording a summary is of, without keeping what it shows.
 const hashOf = (...what) => createHash('sha256').update(JSON.stringify(what)).digest('hex').slice(0, 32);
@@ -376,6 +376,22 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     if (t) changed(Object.assign(t, { historyError: message }));
   };
   const store = new SummaryLog(RECORDINGS_DIR, failing);
+
+  // Its name and directory, for when the tab is gone.
+  function describe(t, { name, cwd, session, remote }) {
+    // When its machine was last heard from, to the minute.
+    const seen = remote && t.link?.at ? Math.floor(t.link.at / 60_000) * 60_000 : null;
+    const described = JSON.stringify([name, cwd, session, remote?.host, seen]);
+    if (described === t.described) return;
+    try {
+      writeTab(RECORDINGS_DIR, { id: t.uid, name, cwd, session, at: Date.now(), ...(remote ? { machine: `${remote.name}/${remote.host}`, last_contact_at: seen } : {}) });
+      t.described = described;
+      t.describeError = null;
+    } catch (err) {
+      if (err.message !== t.describeError) journal('tracker.describe.error', { uid: t.uid, error: errorInfo(err) });
+      t.describeError = err.message;
+    }
+  }
 
   // A remote tab has one recording at a time, so a newer one means that the
   // shell of the one before is gone, also when its recorder never said so.
@@ -725,6 +741,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     }
     if (r?.live) showRemote(t, r);
     sayLink(t, p, r);
+    describe(t, { name: p.name, session: p.session, cwd: r?.frame?.cwd ?? t.cwd, remote: p.remote });
     if (!r?.live || !r.rec) return null;
     const { frame: f, rec } = r;
     const dir = path.join(RECORDINGS_DIR, uid, rec);
@@ -803,6 +820,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
       const recording = !p.dead && !recordingError && written;
       const recordingStarting = !p.dead && !recordingError && !written;
       Object.assign(tabs.get(uid), { recording, recordingStarting, recordingError, dir, command: p.command, cwd: p.cwd });
+      describe(tabs.get(uid), p);
       panes.push({
         key: p.rec,
         windowId: p.windowId,

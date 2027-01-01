@@ -267,6 +267,9 @@ test('the first summary may come before the recorder has made its directory', { 
     await until('the new recording', () => w.panes[0]?.key === 'early-uid/0-2');
     w.onUpdate('early-uid/0-2', { state: 'working', summary: long, model: 'm', updatedAt: 3 });
     await until('its first summary', () => stored().at(-1).rec === '0-2');
+    // What the tab is known by once it is gone.
+    const described = JSON.parse(fs.readFileSync(path.join(RECORDINGS_DIR, 'early-uid', 'tab.json'), 'utf8'));
+    assert.deepEqual([described.id, described.session], ['early-uid', 'early']);
     // An agent's report is stored with its summary. Its quota alone is for the page.
     const agent = (text, more) => w.onUpdate('early-uid/0-2', { state: 'working', summary: 'I added the parser.', model: 'rules', updatedAt: 3, report: { agent: 'Codex', model: 'gpt-9 demo', quota: [{ window: 'Weekly', text }], ...more } });
     const before = stored().length;

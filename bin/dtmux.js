@@ -7,6 +7,7 @@
 //                     (--full: save the windows and end tmux too)
 //   dtmux status      say whether it is running, and where
 //   dtmux config      validate ~/.dtmux.yaml and print the effective config
+//   dtmux mcp         serve tracked tabs' summaries to an MCP client over stdio
 //   dtmux shell-integration zsh|bash   lines for the shell's rc file
 import fs from 'node:fs';
 import os from 'node:os';
@@ -236,6 +237,13 @@ async function forgetSaved(id, session) {
   console.log(`Forgot saved tab ${id}`);
 }
 
+// Its output is the protocol's alone.
+async function mcp() {
+  const { serveStdio } = await import('../server/mcp.js');
+  await serveStdio();
+  process.exit(0);
+}
+
 function showConfig() {
   const cfg = config();
   console.log(`# ${CONFIG_PATH}${fs.existsSync(CONFIG_PATH) ? '' : ' (missing; defaults)'}`);
@@ -245,7 +253,7 @@ function showConfig() {
 const restartLine = isSea()
   ? 'start this binary again; tmux, its windows and shells keep running'
   : 'run the code on disk now; tmux, its windows and shells keep running';
-const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | shell-integration zsh|bash]
+const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | mcp | shell-integration zsh|bash]
 
   start    start the daemon unless it is running (the default)
   restart  ${restartLine}
@@ -254,6 +262,8 @@ const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | c
   status   is it running, and on which port
   forget-saved <id> [session]  remove a saved tab without taking over the browser session
   config   validate ${CONFIG_PATH} and print the effective config
+  mcp      serve the summaries of tracked tabs, read-only, to an MCP client
+           over stdin and stdout; works with the daemon stopped
   shell-integration zsh|bash  print lines for your shell's rc file, so a tab
            glows when a long command ends: green, or red when it failed
            (dtmux shell-integration zsh >> ~/.zshrc)`;
@@ -261,7 +271,7 @@ const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | c
 // Not top-level await: the single binary's bundle is CommonJS.
 async function cli() {
   const cmd = process.argv[2] ?? 'start';
-  const commands = { start, kill: stop, stop, status, config: showConfig };
+  const commands = { start, kill: stop, stop, status, config: showConfig, mcp };
   const args = process.argv.slice(3);
   if (cmd === '-h' || cmd === '--help' || cmd === 'help') console.log(USAGE);
   else if (cmd === 'restart' && (args.length === 0 || (args.length === 1 && args[0] === '--full'))) await restart(args[0] === '--full');
