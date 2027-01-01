@@ -1,0 +1,248 @@
+// A tracked tab seen as a summary instead of its terminal: what state it is
+// in, what it is doing, and what it did before (see server/tracker.js).
+// Everything shown comes from a terminal or a model, so it is only ever text.
+const STATE_WORDS = {
+  starting: 'Starting',
+  working: 'Working',
+  waiting: 'Waiting for you',
+  idle: 'Idle',
+  error: 'Failed',
+  'logged-out': 'Logged out',
+  unavailable: 'No summary',
+  ended: 'Ended',
+};
+export const stateWord = (state) => STATE_WORDS[state] ?? 'Unknown';
+
+// What a tracked tab's header says besides its name: only what may want you.
+// That it is idle or working is in the summary.
+const TAB_BADGES = { waiting: 'Waiting', 'logged-out': 'Logged out', error: 'Failed' };
+export function tabBadge(status) {
+  if (status?.recordingError) return { kind: 'error', text: 'Not recording' };
+  const text = TAB_BADGES[status?.state];
+  return text ? { kind: status.state, text } : null;
+}
+
+// Does a click on a tab's header flip it between its terminal and its summary?
+// Only on a tracked tab that was in front as the press began (`active`), so the
+// press that brings it there does not. `asked`: the switch asked for last,
+// { window, at, landed }; `menu`: the press closed the tab menu.
+const SWITCH_MS = 3000; // a switch that has not come by then never will
+export function flipsSummary(w, { active = true, asked = null, menu = false, now = Date.now() } = {}) {
+  if (!w?.tracked || !w.active || !active || w.deleting || menu) return false;
+  // On the way to another tab, it is a click to come back.
+  return !asked || asked.window === w.id || asked.landed || now - asked.at >= SWITCH_MS;
+}
+
+// A tracked tab's name for a screen reader: its state, and what its dot shows.
+export function tabLabel(name, live, status, summary = false) {
+  if (!live) return `${name}, tracked, not running`;
+  const rec = status?.recording ? 'recording' : !status || status.recordingStarting ? 'starting to record' : 'not recording';
+  return [name, 'tracked', rec, status && stateWord(status.state), summary && 'showing its summary'].filter(Boolean).join(', ');
+}
+
+export function ago(at, now = Date.now()) {
+  if (!at) return '';
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 5) return 'just now';
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+// The same moment in full, on this computer's clock: 2026-12-30 16:20:05.
+export function fullTime(at) {
+  const d = new Date(at);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+// What the clock on top says: the time here, and its zone ("GMT+1", or "UTC").
+export function clockText(at = Date.now()) {
+  const zone = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(at).find((part) => part.type === 'timeZoneName')?.value;
+  return [fullTime(at), zone].filter(Boolean).join(' ');
+}
+
+// One line on the recording itself.
+export function recordingText(status) {
+  if (!status) return 'Connecting to the recording…';
+  if (status.recordingError) return `Not recording: ${status.recordingError}`;
+  if (status.recording) return 'Recording';
+  if (status.recordingStarting) return 'Starting the recording…';
+  return status.state === 'ended' ? 'The recorded shell has closed; its recording has ended.' : 'Not recording';
+}
+
+// Why the rules wrote the summary, and when the model is asked again.
+export function modelText(status, now = Date.now()) {
+  if (!status?.error) return '';
+  const s = Math.ceil((status.retryAt - now) / 1000);
+  const next = !status.retryAt ? '' : s > 0 ? ` Trying again in about ${s < 60 ? `${s}s` : `${Math.ceil(s / 60)}m`}.` : ' Trying again now.';
+  return `Summary without the local model. ${status.error}${next}`;
+}
+
+const el = (tag, className, text) => {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+// Leaves alone what says so already: a selection in it stays.
+const put = (e, value) => e.textContent !== value && (e.textContent = value);
+
+// A time that says how long ago, and in full while it is pointed at or has the
+// keyboard's focus. A tap or Enter keeps it so until the next, or until the
+// focus goes. Both texts share one place, so nothing beside them moves.
+function makeTime(what) {
+  const time = el('time', 'when');
+  const [short, full] = [el('span', 'ago'), el('span', 'full')];
+  time.append(short, full);
+  time.tabIndex = 0;
+  time.setAttribute('role', 'button');
+  const pin = (on) => {
+    time.classList.toggle('pinned', on);
+    time.setAttribute('aria-pressed', String(on));
+  };
+  pin(false);
+  let touched = false;
+  time.addEventListener('pointerdown', (e) => (touched = e.pointerType !== 'mouse'));
+  time.addEventListener('click', () => touched && pin(!time.classList.contains('pinned')));
+  time.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    pin(!time.classList.contains('pinned'));
+  });
+  time.addEventListener('blur', () => pin(false));
+  return {
+    el: time,
+    set(at) {
+      put(short, ago(at));
+      if (put(full, fullTime(at)) === false) return;
+      time.dateTime = new Date(at).toISOString();
+      time.setAttribute('aria-label', `${what} ${fullTime(at)}`);
+    },
+  };
+}
+
+// Put `wanted` elements into `parent`, in order, without touching those that
+// are in place: that would lose a selection, the focus or what is open.
+function arrange(parent, wanted) {
+  for (const e of [...parent.children]) if (!wanted.includes(e)) e.remove();
+  wanted.forEach((e, i) => parent.children[i] !== e && parent.insertBefore(e, parent.children[i] ?? null));
+}
+
+// One entry of the history.
+function historyRow({ at, state }) {
+  const li = el('li');
+  const time = makeTime('At');
+  const what = el('span', 'state', stateWord(state));
+  what.dataset.state = state;
+  const text = el('span', 'said');
+  li.append(time.el, what, text);
+  return {
+    el: li,
+    is: (h) => h.at === at && h.state === state,
+    update(h) {
+      time.set(at);
+      put(text, h.summary);
+    },
+  };
+}
+
+// `onTerminal()`, `onMenu(x, y)`. Returns { el, update(name, status), tick(),
+// focus() }; tick() moves the clock, and is to be called each second.
+export function makeTabSummary({ onTerminal, onMenu }) {
+  const box = el('section', 'tab-summary');
+  box.tabIndex = -1;
+  box.setAttribute('aria-label', 'Tab summary');
+  const card = el('div', 'card');
+  const clock = el('time', 'clock');
+  const tick = () => put(clock, clockText());
+  const head = el('div', 'head');
+  const state = el('span', 'state');
+  const name = el('strong');
+  const back = el('button', '', 'Show terminal');
+  const more = el('button', '', 'More…');
+  back.title = 'Also the first choice when you right-click the tab';
+  more.title = 'The tab’s menu: rename, copy the recording’s folder, disconnect, close…';
+  back.addEventListener('click', onTerminal);
+  more.addEventListener('click', () => {
+    const r = more.getBoundingClientRect();
+    onMenu(r.left, r.bottom + 4);
+  });
+  const buttons = el('span', 'buttons');
+  buttons.append(back, more);
+  head.append(state, name, buttons);
+  const summary = el('p', 'summary');
+  summary.setAttribute('aria-live', 'polite');
+  const facts = el('div', 'facts');
+  const [command, cwd, source] = [el('span'), el('span'), el('span')];
+  const [told, output] = ['Summary', 'Output'].map((what) => {
+    const time = makeTime(what);
+    const item = el('span', '', `${what} `);
+    item.append(time.el);
+    return { el: item, set: (at) => ((item.hidden = !at), at && time.set(at)) };
+  });
+  facts.append(command, cwd, source, told.el, output.el);
+  const problem = el('p', 'problem');
+  const earlier = el('h2', '', 'Earlier');
+  const list = el('ol');
+  const rec = el('div', 'recording');
+  const recText = el('span');
+  rec.append(recText);
+  card.append(clock, head, summary, facts, problem, earlier, list, rec);
+  box.append(card);
+
+  const set = (e, text) => {
+    put(e, text ?? '');
+    e.hidden = !text;
+  };
+  let rows = []; // of the history, newest first
+
+  // What is new comes in at the top. Who is there sees it. Who has scrolled
+  // down keeps what they read where it is. Returns what puts it back there.
+  function holdPlace() {
+    if (!(box.scrollTop > 4)) return () => {};
+    const edge = box.getBoundingClientRect().top;
+    const seen = [...card.children].filter((e) => e !== list).concat(rows.map((row) => row.el))
+      .map((e) => ({ e, rect: e.getBoundingClientRect() }))
+      .filter(({ e, rect }) => !e.hidden && rect.bottom > edge)
+      .sort((a, b) => a.rect.top - b.rect.top);
+    return () => {
+      const still = seen.find(({ e }) => !e.hidden && (e.parentElement === card || e.parentElement === list));
+      if (still) box.scrollTop += still.e.getBoundingClientRect().top - still.rect.top;
+    };
+  }
+  function update(title, status) {
+    const keepPlace = holdPlace();
+    tick();
+    const s = status?.state ?? 'starting';
+    if (state.dataset.state !== s) state.dataset.state = s;
+    set(state, stateWord(s));
+    set(name, title);
+    set(summary, status?.summary || (s === 'unavailable' ? 'No summary is available. The recording goes on.' : 'No summary yet.'));
+    set(command, status?.command);
+    set(cwd, status?.cwd);
+    set(source, !status?.model ? '' : `summarized by ${status.model === 'rules' ? 'fixed rules' : status.model}`);
+    told.set(status?.updatedAt);
+    output.set(status?.lastOutputAt);
+    set(problem, [status?.historyError && `Summaries are not being saved: ${status.historyError}`, modelText(status)].filter(Boolean).join('\n'));
+    const past = [...(status?.history ?? [])].reverse();
+    if (past[0]?.summary === status?.summary) past.shift(); // the one above
+    // A row stays the same element for as long as it is listed, so what is new
+    // takes neither the focus nor a selection from it.
+    const left = new Set(rows);
+    rows = past.map((h) => {
+      const row = [...left].find((old) => old.is(h)) ?? historyRow(h);
+      left.delete(row);
+      row.update(h);
+      return row;
+    });
+    arrange(list, rows.map((row) => row.el));
+    earlier.hidden = list.hidden = !past.length;
+    set(recText, recordingText(status));
+    rec.classList.toggle('bad', Boolean(status?.recordingError));
+    keepPlace();
+  }
+  return { el: box, update, tick, focus: () => box.focus({ preventScroll: true }) };
+}

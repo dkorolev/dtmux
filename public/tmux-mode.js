@@ -10,6 +10,7 @@
 import { createTerminal, leaveQueriesToTmux, base64ToBytes, socketUrl, DEFAULT_TEXT_SIZE, TEXT_SIZE_MIN, TEXT_SIZE_MAX, textSize, saveTextSize } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
 import { makePanels } from './panels.js';
+import { flipsSummary, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
 import { tabSwitchDebug } from './tab-switch-debug.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
 
@@ -54,6 +55,26 @@ export function startTmuxMode({ container, toolbar, params }) {
   const tabInfo = new Map(); // window id -> { panes, at }: the tooltip's facts, fetched on hover
   const closingTabs = new Set(); // keys of tabs being disconnected (their agent is asked to quit first)
   let activePane = null;
+  // Tracked tabs shown as a summary in place of their terminal, by long id.
+  // Kept across a reload of the page. The terminals stay underneath, at their
+  // size and running; nothing typed reaches them (see send).
+  const SUMMARY_KEY = `dtmux.summaries.${params.get('session') || ''}`;
+  const summarized = new Set();
+  try {
+    for (const uid of JSON.parse(sessionStorage.getItem(SUMMARY_KEY)) ?? []) summarized.add(uid);
+  } catch {}
+  const tracking = new Map(); // long id -> the daemon's status of a tracked tab
+  const summaries = new Map(); // window id -> its summary view
+  const showsSummary = (w) => Boolean(w?.tracked && summarized.has(w.uid));
+  const hiddenPane = (id) => {
+    const window = lastState?.panes.find((p) => p.id === id)?.window;
+    return showsSummary(liveWindows.find((w) => w.id === window));
+  };
+  function focusActive() {
+    const view = summaries.get(activeWindow);
+    if (view) view.focus();
+    else panes.get(activePane)?.term.focus();
+  }
   let prefix = null; // tmux key name, e.g. "C-a"
   let prefixArmed = false;
   const swallowedKeyUps = new Set();
@@ -63,9 +84,11 @@ export function startTmuxMode({ container, toolbar, params }) {
   const RETRY_MS = 333;
   let retry = null;
 
-  const panels = makePanels({ send: (msg) => send(msg), focus: () => panes.get(activePane)?.term.focus() });
+  const panels = makePanels({ send: (msg) => send(msg), focus: () => focusActive() });
   const send = (msg) => {
     if (msg.t === 'in' && (msg.d === '\x03' || msg.d === '\x04') && panes.get(msg.p)?.initializedOn !== ws) return;
+    if (['in', 'paste-image'].includes(msg.t) && hiddenPane(msg.p)) return;
+    if (msg.t === 'keys' && hiddenPane(activePane)) return;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
   let clientLogSent = 0;
@@ -211,6 +234,14 @@ export function startTmuxMode({ container, toolbar, params }) {
           const receivedAt = performance.now();
           applyState(msg);
           tabDebug.applied(msg.tabSwitch, activeWindow, receivedAt);
+          break;
+        }
+        case 'tracking': {
+          const w = liveWindows.find((x) => x.id === msg.w);
+          if (!w) break;
+          tracking.set(w.uid, msg.status);
+          summaries.get(w.id)?.update(w.name, msg.status);
+          renderTabs();
           break;
         }
         case 'tab-switch':
@@ -456,6 +487,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     panes.clear();
     for (const el of windowEls.values()) el.remove();
     windowEls.clear();
+    summaries.clear();
   }
 
   function resetView({ keepPanes = false } = {}) {
@@ -506,7 +538,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       closePrompt = null;
       bar.remove();
       send({ t: 'answer', id, values: answer });
-      panes.get(activePane)?.term.focus();
+      focusActive();
     };
     closePrompt = finish;
     const next = () => {
@@ -623,6 +655,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       if (!liveIds.has(id)) {
         el.remove();
         windowEls.delete(id);
+        summaries.delete(id);
       }
     }
     for (const w of windows) {
@@ -668,6 +701,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     for (const info of list) panes.get(info.id)?.el.classList.toggle('active', info.active);
     liveWindows = windows;
     haveState = true;
+    renderSummaries();
     stage.classList.remove('stale');
     renderTabs();
     // Popups of the tab left behind go with it.
@@ -675,10 +709,66 @@ export function startTmuxMode({ container, toolbar, params }) {
       for (const [id, el] of windowEls) if (id !== win.id) for (const pop of el.querySelectorAll('.tmux-notice, .tmux-journal')) pop.remove();
     if (pane && (pane.id !== activePane || win.id !== activeWindow)) {
       activeWindow = win.id;
+      if (askedSwitch?.window === win.id) askedSwitch.landed = true;
       activePane = pane.id;
-      panes.get(pane.id)?.term.focus();
+      focusActive();
     }
     alertSeen();
+  }
+
+  // Put a summary over the tabs that show one, and take it off the others.
+  function renderSummaries() {
+    const live = new Set(liveWindows.map((w) => w.uid));
+    for (const uid of tracking.keys()) if (!live.has(uid)) tracking.delete(uid);
+    for (const w of liveWindows) {
+      const winEl = windowEls.get(w.id);
+      if (!winEl) continue;
+      let view = summaries.get(w.id);
+      if (showsSummary(w)) {
+        if (!view) {
+          view = makeTabSummary({
+            onTerminal: () => toggleSummary(w.uid),
+            onMenu: (x, y) => showTabMenu(w.uid, x, y),
+          });
+          summaries.set(w.id, view);
+          winEl.append(view.el);
+        }
+        view.update(w.name, tracking.get(w.uid));
+      } else if (view) {
+        view.el.remove();
+        summaries.delete(w.id);
+      }
+      winEl.classList.toggle('summarized', summaries.has(w.id));
+    }
+  }
+  // The ages in it ("12s ago") move on by themselves, and so does the wait
+  // for the model and the clock, by the second.
+  let summaryTicks = 0;
+  setTimeout(function tick() {
+    setTimeout(tick, 1003 - (Date.now() % 1000)); // just after the clock's second begins
+    summaryTicks++;
+    const w = liveWindows.find((x) => x.id === activeWindow);
+    const status = w && tracking.get(w.uid);
+    const view = w && summaries.get(w.id);
+    if (!view || document.visibilityState !== 'visible') return;
+    if (summaryTicks % 5 && !status?.retryAt) view.tick();
+    else view.update(w.name, status);
+  }, 0);
+
+  // Terminal <-> summary, for a tracked tab; the tab comes to the front.
+  // `focus`: false leaves it where it is, on the tab for one using the keyboard.
+  function toggleSummary(uid, { focus = true } = {}) {
+    const w = liveWindows.find((x) => x.uid === uid);
+    if (!w?.tracked) return;
+    if (!summarized.delete(uid)) summarized.add(uid);
+    if (!w.active) requestTabSwitch(w.id, 'summary');
+    try {
+      sessionStorage.setItem(SUMMARY_KEY, JSON.stringify([...summarized]));
+    } catch {}
+    setPrefixArmed(false);
+    renderSummaries();
+    renderTabs();
+    if (w.active && focus) focusActive();
   }
 
   // A tab glows when its long command ends (green, red when it failed), when
@@ -980,7 +1070,22 @@ export function startTmuxMode({ container, toolbar, params }) {
           ? `${t.w.active ? 'active' : ''}${closingTabs.has(t.key) ? ' closing' : ''}`
           : t.kind === 'pending'
             ? 'saved pending'
-            : 'saved') + (t.w.remote || t.w.watch ? ' remote' : '');
+            : 'saved') + (t.w.remote || t.w.watch ? ' remote' : '') + (t.w.tracked ? ' tracked' : '');
+      const status = t.kind === 'live' && t.w.tracked ? tracking.get(t.w.uid) : null;
+      const badge = tabBadge(status);
+      if ((el.dataset.badge ?? '') !== (badge?.text ?? '')) {
+        // Drawn by the stylesheet, so the button's text stays the tab's name.
+        if (badge) Object.assign(el.dataset, { badge: badge.text, badgeKind: badge.kind });
+        else {
+          delete el.dataset.badge;
+          delete el.dataset.badgeKind;
+        }
+      }
+      if (t.w.tracked) el.setAttribute('aria-label', tabLabel(label, t.kind === 'live', status, t.kind === 'live' && showsSummary(t.w)));
+      else el.removeAttribute('aria-label');
+      if (t.kind === 'live' && t.w.tracked) {
+        el.classList.toggle('unrecorded', Boolean(status && !status.recording && !status.recordingStarting));
+      }
       el.classList.toggle('deleting', t.kind === 'live' && !!t.w.deleting);
       if (t.kind === 'live' && t.w.alert) el.classList.add('alert', `alert-${t.w.alert.kind}`);
       const tint = t.w.deleting ? '#ff6b6b' : t.w.watch ? WATCH_COLOR : t.w.remote ? remoteOf(t.w).color : '';
@@ -1050,7 +1155,13 @@ export function startTmuxMode({ container, toolbar, params }) {
         }
       }
     }
-    lines.push('', 'Drag to reorder · right-click for more');
+    if (w.tracked) {
+      const status = tracking.get(w.uid);
+      lines.push('', `Tracked · ${recordingText(status)}`);
+      if (status) lines.push(`${stateWord(status.state)}${status.summary ? `: ${status.summary}` : ''}`);
+      const other = showsSummary(w) ? 'terminal' : 'summary';
+      lines.push('', w.active ? `Drag to reorder · click for the ${other} · right-click for more` : `Drag to reorder · right-click for the ${other} and more`);
+    } else lines.push('', 'Drag to reorder · right-click for more');
     return lines.join('\n');
   }
   function savedTabTitle(w) {
@@ -1068,6 +1179,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     const lines = [w.name, `${w.dir}${w.branch ? `  ·  ${w.branch}` : ''}`];
     if (w.agent) lines.push(`Tap to resume ${w.agent.name}:`, `  ${w.agent.command}`);
     else lines.push('Saved, not running. Tap to start it again there.');
+    if (w.tracked) lines.push('Tracked: a new recording starts with it.');
     lines.push('', 'Drag to reorder · right-click for more');
     return lines.join('\n');
   }
@@ -1119,6 +1231,12 @@ export function startTmuxMode({ container, toolbar, params }) {
     tip = null;
   }
 
+  // The pointer press on a tab, for the click that may end it: { active, was
+  // the tab in front; dismissed, did it close the tab menu; opened, did it
+  // open one; hold, the timer of a finger's long press }.
+  let press = null;
+  const HOLD_MS = 500;
+  let menuDismissed = null; // time stamp of the press that closed the tab menu
   function tabButton(key) {
     const b = document.createElement('button');
     b.dataset.key = key;
@@ -1131,13 +1249,38 @@ export function startTmuxMode({ container, toolbar, params }) {
     b.addEventListener('pointerdown', (e) => {
       tabDebug.event('pointerdown', { key, button: e.button, pointerType: e.pointerType, eventTime: e.timeStamp });
       hideTip();
-      startTabDrag(e, b);
+      clearTimeout(press?.hold);
+      const mine = (press = { active: Boolean(tabItems.get(key)?.w.active), dismissed: menuDismissed === e.timeStamp, opened: false, hold: null, x: e.clientX, y: e.clientY });
+      const endDrag = startTabDrag(e, b, () => clearTimeout(mine.hold));
+      if (e.pointerType === 'mouse' || !endDrag) return;
+      // Not every browser sends contextmenu for a long press.
+      mine.hold = setTimeout(() => {
+        endDrag();
+        if (press !== mine || mine.opened) return;
+        mine.opened = true;
+        // Below the finger, so lifting it is no tap on the menu.
+        showTabMenu(key, e.clientX, b.getBoundingClientRect().bottom + 4);
+      }, HOLD_MS);
+    });
+    b.addEventListener('pointermove', (e) => {
+      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 10) clearTimeout(press.hold);
     });
     b.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      if (press?.opened) return; // by the same long press
+      clearTimeout(press?.hold);
+      if (press) press.opened = true;
       showTabMenu(key, e.clientX, e.clientY);
     });
+    // Held down, Enter would flip a tab back and forth.
+    b.addEventListener('keydown', (e) => {
+      if (e.repeat && e.target === b && (e.key === 'Enter' || e.key === ' ') && tabItems.get(key)?.w.tracked) e.preventDefault();
+    });
     b.addEventListener('click', (e) => {
+      const byKey = e.detail === 0 && document.activeElement === b;
+      const { active = true, dismissed = false, opened = false } = (e.detail && press) || {};
+      press = null;
+      if (opened) return; // the end of a long press
       const t = tabItems.get(key);
       tabDebug.event('click', { key, kind: t?.kind, haveState, dispatchMs: Math.round(performance.now() - e.timeStamp) });
       if (!t || !haveState) {
@@ -1145,9 +1288,10 @@ export function startTmuxMode({ container, toolbar, params }) {
         return;
       }
       clickedTab = { key, at: Date.now() };
-      if (t.kind === 'live') {
+      if (t.kind === 'live' && flipsSummary(t.w, { active, asked: askedSwitch, menu: dismissed })) toggleSummary(t.w.uid, { focus: !byKey });
+      else if (t.kind === 'live') {
         requestTabSwitch(t.w.id, 'click');
-        panes.get(activePane)?.term.focus();
+        focusActive();
       } else if (t.kind === 'saved') {
         pending.set(key, t.w);
         setTimeout(() => {
@@ -1168,19 +1312,22 @@ export function startTmuxMode({ container, toolbar, params }) {
   // The tab moves in the DOM as it passes its neighbours, which drops any
   // pointer capture, so the drag listens on the window instead, and ends on
   // release, cancel or the window losing focus, wherever the pointer is then.
-  function startTabDrag(e, el) {
+  // `settled`: called once it is a drag, or over. Returns what ends it early.
+  function startTabDrag(e, el, settled = () => {}) {
     if (e.button !== 0 || !haveState || draggingTab) return;
     const strip = toolbar.tabs;
     const id = e.pointerId;
     const startX = e.clientX;
     const startLeft = el.offsetLeft;
+    const slack = e.pointerType === 'mouse' ? 5 : 10; // a finger's tap is never quite still
     let moved = false;
     const move = (ev) => {
       if (ev.pointerId !== id) return;
       const dx = ev.clientX - startX;
       if (!moved) {
-        if (Math.abs(dx) < 5) return;
+        if (Math.abs(dx) < slack) return;
         moved = true;
+        settled();
         tabDebug.event('drag started', { key: el.dataset.key, dx });
         draggingTab = true;
         el.classList.add('dragging');
@@ -1200,6 +1347,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       window.removeEventListener('pointerup', up, true);
       window.removeEventListener('pointercancel', up, true);
       window.removeEventListener('blur', done);
+      settled();
       if (!moved) return;
       // The click that may follow is the drop, not a tap.
       const eat = (ev) => {
@@ -1217,12 +1365,13 @@ export function startTmuxMode({ container, toolbar, params }) {
       saveOrder();
       syncTmuxOrder();
       renderTabs();
-      panes.get(activePane)?.term.focus();
+      focusActive();
     };
     window.addEventListener('pointermove', move, true);
     window.addEventListener('pointerup', up, true);
     window.addEventListener('pointercancel', up, true);
     window.addEventListener('blur', done);
+    return done;
   }
 
   // Rename a tab in place: its label turns into a text field; Enter keeps
@@ -1247,7 +1396,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       renamingKey = null;
       b.textContent = keep && name ? name : t.w.name;
       if (keep && name && name !== t.w.name) send(t.kind === 'live' ? { t: 'rename', w: t.w.id, name } : { t: 'rename', id: key, name });
-      panes.get(activePane)?.term.focus();
+      focusActive();
     };
     for (const ev of ['pointerdown', 'click', 'dblclick']) input.addEventListener(ev, (e) => e.stopPropagation());
     input.addEventListener('keydown', (e) => {
@@ -1272,14 +1421,16 @@ export function startTmuxMode({ container, toolbar, params }) {
     const t = tabItems.get(key);
     if (!t || !haveState || t.kind === 'pending') return;
     const rename = ['Rename…', 'Give this tab a name of your own', () => renameTab(key)];
-    const copyId = ['Copy dtmux ID', t.w.uid, async () => {
+    const copyItem = (label, text, done) => [label, text, async () => {
       try {
-        await navigator.clipboard.writeText(t.w.uid);
-        showNotice('Copied the dtmux tab ID.');
+        await navigator.clipboard.writeText(text);
+        showNotice(done);
       } catch {
-        window.prompt('Copy the dtmux tab ID', t.w.uid);
+        window.prompt(label, text);
       }
     }];
+    const copyId = copyItem('Copy dtmux ID', t.w.uid, 'Copied the dtmux tab ID.');
+    const dir = t.kind === 'live' && t.w.tracked && tracking.get(t.w.uid)?.dir;
     if (t.w.deleting) return showMenu([copyId], x, y);
     const ghItem = t.w.remote
       ? [['gh…', `GitHub CLI on ${t.w.remote.host}: who it is logged in as; log it in with this computer's token, or out`, () => panels.showGh({ ...t, remoteInfo: remoteOf(t.w) })]]
@@ -1287,8 +1438,17 @@ export function startTmuxMode({ container, toolbar, params }) {
     showMenu(
       t.kind === 'live'
         ? [
+            ...(t.w.tracked
+              ? [
+                  showsSummary(t.w)
+                    ? ['Show terminal', 'Go to this tab and show its terminal again', () => toggleSummary(t.w.uid)]
+                    : ['Show summary', 'Go to this tab and show what it is doing in place of its terminal, which keeps running', () => toggleSummary(t.w.uid)],
+                  null,
+                ]
+              : []),
             rename,
             copyId,
+            ...(dir ? [copyItem('Copy recording folder', dir, 'Copied the recording’s folder.')] : []),
             ...ghItem,
             null,
             [
@@ -1391,7 +1551,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     document.body.append(shade);
     const close = () => {
       shade.remove();
-      panes.get(activePane)?.term.focus();
+      focusActive();
     };
     const matches = () => input.value.replace(/\D/g, '') === code;
     input.addEventListener('input', () => {
@@ -1502,7 +1662,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       b.addEventListener('click', () => {
         closeTabMenu();
         run();
-        panes.get(activePane)?.term.focus();
+        focusActive();
       });
       menu.append(b);
     }
@@ -1512,14 +1672,16 @@ export function startTmuxMode({ container, toolbar, params }) {
     menu.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
     menu.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
     const away = (e) => {
-      if (!menu.contains(e.target)) closeTabMenu();
+      if (menu.contains(e.target)) return;
+      menuDismissed = e.timeStamp;
+      closeTabMenu();
     };
     const key_ = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         closeTabMenu();
-        panes.get(activePane)?.term.focus();
+        focusActive();
       }
     };
     window.addEventListener('pointerdown', away, true);
@@ -1570,11 +1732,13 @@ export function startTmuxMode({ container, toolbar, params }) {
     requestTabSwitch(next.id, 'keyboard');
   }
 
+  let askedSwitch = null; // { window, at, landed }, see flipsSummary
   function requestTabSwitch(window, source) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       tabDebug.skipped({ window, source, reason: 'socket is not open', socketState: ws?.readyState });
       return;
     }
+    askedSwitch = { window, at: Date.now(), landed: false };
     const trace = tabDebug.start(ws, window, activeWindow, source);
     send({ t: 'select-window', w: window, trace });
   }
@@ -1762,6 +1926,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     showMenu(
       [
         ['New window', 'A new tmux window on this machine', newLocalWindow],
+        ['New tracked tab', 'A new local tab that is recorded from the start and summed up as it runs; its right-click menu shows the summary', () => send({ t: 'new-tracked' })],
         ['Watch remote tmux…', 'Connect over SSH to an existing tmux session in read-only mode', newWatch, WATCH_COLOR],
         ...(idle ? [] : remotes).map((x) => [
           x.asks ? `New ${x.label}…` : `New ${x.label} ${x.noun}${x.paid ? '…' : ''}`,
@@ -1828,7 +1993,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     document.body.append(shade);
     const close = () => {
       shade.remove();
-      panes.get(activePane)?.term.focus();
+      focusActive();
     };
     const go = () => {
       const target = input.value.trim();
@@ -1861,7 +2026,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         `Make a new ${r.label} ${r.noun}?\n\n${r.plan ? `Plan ${r.plan}; it` : 'It'} costs money while it exists and is ${r.lifetime}.\nMaking it takes a few minutes; the new tab shows how it goes.`,
       );
     if (ok) send({ t: 'new-remote', name });
-    panes.get(activePane)?.term.focus();
+    focusActive();
   }
   // The remote a tab's window is on, as configured (or a stand-in).
   const remoteOf = (w) =>

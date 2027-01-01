@@ -1,0 +1,465 @@
+// Each tracked tab has one recorded shell. Use the cast's OSC events to
+// follow command boundaries, and tmux's rendered screen to see what a human
+// would see after a TUI has redrawn the same rows hundreds of times.
+import { stripVTControlCharacters } from 'node:util';
+import { AlertScanner } from './pane-alerts.js';
+import { agentOf } from './pane-info.js';
+import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
+
+const SHELL = /^-?(?:ba|da|fi|k|c|tc|z)?sh$/i;
+const PROMPT = /[$%#❯➜»λ]$/;
+const INTERRUPT = /(?:^|[•·(│])\s*esc to interrupt|(?:ctrl[-+]c|⌃c) to (?:stop|cancel)/i;
+const BUSY = /^(?:[•⏺✻✶✳⠁-⣿]\s*)?(?:working|thinking|running|compiling|building|installing|downloading|uploading)\b/i;
+const CHROME = /% (?:left|ctx|context)|context \d+% used|shift\+tab to cycle|\? for shortcuts|← for agents|^⏵⏵|ctrl\+v to paste$|^(?:checking for updates\S*\s*)?(?:[✘✗×⚠]\s*)?auto-?update\b.*(?:\bclaude doctor\b|failed$)|^checking for updates\S*$/i;
+const COMPOSER = /^[›❯](?:$| (?!\d+[.)]))/;
+const WELCOME = /^(?:>_ OpenAI Codex \(v[\d.]+\)|[▀-▟ ]+ Claude Code v[\d.]+)$/;
+const DECORATION = /^(?:[\u2800-\u28ff ]+$|[▀-▟]|[✉○] .*\/\w+|Local ⌃\w \w cycle$)/;
+const AGENT_LAUNCH = /(?:^|\n)(?![ \t]*[•⏺›❯])[^\n$%#]{0,150}[$%#] (?:.*[ /'"])?(?:claude|codex)\b.*$/i;
+const SIGNED_OUT = /^(?:(?:you are |you're )?(?:not logged in|signed out|logged out)|(?:your )?(?:login |auth(?:entication)? )?session (?:has )?expired)\b/i;
+const LOGIN = /^(?:please (?:sign in|log in|authenticate)|(?:sign in|log in) (?:again|to continue)|(?:login|sign-in|authentication) required)\b/i;
+const EXPIRED = /^(?:(?:your |the )?(?:access |refresh |oauth )?token (?:has expired|expired|could not be refreshed|is invalid)|(?:api error: )?(?:http )?401\b)/i;
+const AUTH_EVIDENCE = /\b(?:log[ -]?in|sign[ -]?in|(?:logged|signed)[ -]out|credentials?|authentication required|401|(?:session|token) (?:has )?expired)\b/i;
+const RESUMABLE = /(?:^|\n)(?:Disconnected\. No turn is running\.|To reconnect, run:\s+codex resume \S+)$/i;
+const RETRY = /(?:^|[.,;·…:(—-]\s*)(?:retrying|reconnecting|will retry)\b/i;
+const DISCONNECTED = /\b(?:stream (?:disconnected|closed|ended unexpectedly)|connection (?:closed|lost|reset|timed out)|request timed out)\b/i;
+const INPUT = /\b(?:enter to (?:select|confirm|continue)|press (?:enter|return|any key)|would you like to (?:run|proceed)|do you (?:want to|trust)|waiting for (?:your )?(?:input|approval)|needs your (?:permission|attention))\b/i;
+const FIELD = /[[(]y\/n[\])]|(?:password|passphrase|\[[^\]]{1,80}\])\s*:$|^[\w .-]{1,60}: \([^()]{1,60}\)$/i;
+const FAILED = /\b(?:error [A-Z]+\d+|found [1-9]\d* errors?|exit code [1-9]\d*|build failed|[1-9]\d* (?:tests? )?failed|[1-9]\d* failures?)\b/i;
+// "tar: Error opening archive", said by the command itself.
+const COMMAND_FAILED = /^[\w.+/-]{1,60}: (?:(?:fatal )?error(?:: | (?:opening|reading|writing|loading|parsing|creating|connecting|in|while|is not recoverable|exit delayed)\b)|fatal: |cannot |command not found\b|.*: (?:no such file or directory|permission denied)$)/i;
+// The end of a turn or of one step, never of the tab: it is still there.
+const FINISHED = /^(?:[✻─-]+\s*)?(?:worked for |\S+ for \d.*· done )|^✻ \p{L}+ for \d+[hms\d ]*$|\b\d+ (?:tests? )?passed\b|^[✓✔] (?:built|compiled) in /iu;
+const SPINNER = /^✻ [^\s.…]+…/;
+const REPL = /^(?:>>>|In \[\d+\]:|[\w.-]*[=#]?>)$/;
+const TOOL = /^[⏺•] (?:[\w.:-]+ ?\(|Ran |Explored$|Exploring\b|Read \d|Waited |Edited .*\(\+\d+ -\d+\))/;
+
+function screenLines(text, agent) {
+  const lines = stripVTControlCharacters(text.slice(-8192))
+    .split(/[\r\n]+/)
+    .map((line) => line.trim().replace(/\s+/g, ' '))
+    .filter((line) => line && !/^[-─━═│]+$/.test(line));
+  if (!agent) {
+    // A prior command's errors and prompts can still be on the screen.
+    const prompt = lines.at(-1);
+    const start = lines.findLastIndex((line) =>
+      (PROMPT.test(prompt) && line.startsWith(prompt + ' ')) || (/^(?:.{1,100}\s)?[$%❯➜] \S/.test(line) && !/^% Total /.test(line)));
+    return { lines: lines.slice(Math.max(start, lines.length - 32, 0)) };
+  }
+  // Ignore the agent's welcome box, completion suggestions, timers and
+  // shortcut bar. The interrupt shortcut is evidence of a running turn.
+  let end = lines.findLastIndex((line) => WELCOME.test(line));
+  if (end >= 0) {
+    // Compact headers have an optional path, a logo and startup hints.
+    // Stop at the first line of actual output, even with the logo on screen.
+    if (/^~?(?:\/|$)/.test(lines[end + 1])) end++;
+    while (DECORATION.test(lines[end + 1])) end++;
+  } else {
+    const box = lines.findIndex((line) => /^[╭│┌].*(?:OpenAI Codex|Claude Code)/i.test(line));
+    if (box >= 0) end = lines.findIndex((line, i) => i > box && /^[╰└]/.test(line));
+  }
+  let running = false;
+  const output = lines.slice(end + 1)
+    .filter((line) => {
+      if (CHROME.test(line)) {
+        running ||= INTERRUPT.test(line);
+        return false;
+      }
+      return !/^(?:Codex CLI|Claude Code|Opus [\d.]+|Tip: .*)$/i.test(line);
+    })
+    .map((line) => line
+      .replace(/^[✻✶✳✽✢⠁-⣿] |^[·*] (?=\S+…)/, '✻ ')
+      .replace(/\((?:\d+m )?[\d.]+s [·•] esc to interrupt\)/i, '(esc to interrupt)')
+      .replace(/\((?:\d+m )?[\d.]+s [·•] [^)]*\)?$/i, '(working)'));
+  const composer = COMPOSER.test(output.at(-1));
+  if (composer) output.pop();
+  if (running) output.push('esc to interrupt');
+  const start = output.findLastIndex((line) => COMPOSER.test(line) && line.length > 1);
+  // A menu's selected option can use the very same chevron as a user turn.
+  const resumed = start > 0 && output.slice(start + 1).some((line) => /^[•⏺■∷✻]|^esc to interrupt/.test(line));
+  // A request with nothing under it yet, and another prompt below.
+  const asked = composer && start >= 0 && !output.slice(start + 1).some((line) => /^[•⏺■∷✻⎿]|^esc to interrupt/.test(line));
+  const turn = resumed ? output.slice(start) : output;
+  return { lines: turn.slice(-32), asked, composer, answer: latestAnswer(turn) };
+}
+
+// What an agent said last, without the tools it ran before.
+function latestAnswer(lines) {
+  const from = lines.findLastIndex((line) => /^[⏺•] /.test(line) && !TOOL.test(line));
+  if (from < 0) return [];
+  const length = lines.slice(from + 1).findIndex((line) => /^[⏺•✻■∷❯›⎿]/.test(line) || line === 'esc to interrupt' || FINISHED.test(line));
+  const answer = lines.slice(from, length < 0 ? undefined : from + 1 + length);
+  return [answer[0].slice(2), ...answer.slice(1)];
+}
+
+// Its first sentences, word for word. A small model's wording of an answer can
+// turn it around, so no model is asked when there is this.
+function lead(answer) {
+  let text = '';
+  for (const line of answer.slice(0, 8)) {
+    if (/[.!?:]$/.test(text) || (text && /^(?:[-*•]|\d+[.)]) /.test(line))) break;
+    text += (text && ' ') + line;
+  }
+  return concise(text);
+}
+
+// The question on the screen says more than any wording of it. A menu's is
+// above its options.
+const ASKS = /\?(?:\s*[[(][^?]{1,40}[\])])?\s*:?$/;
+const ENTER = /^(?:please )?(?:enter|type|choose|select|provide|specify)\b.{1,100}:$/i;
+function question(lines, at) {
+  const asks = (line) => (ASKS.test(line) || FIELD.test(line)) && /\p{L}{2}/u.test(line);
+  const enter = ENTER.test(lines[at]); // "Enter a value:" can follow the question itself
+  let found = asks(lines[at]) ? at : lines.findLastIndex((line, i) => i < at && i >= at - (enter ? 3 : 8) && ASKS.test(line) && !COMPOSER.test(line));
+  if (found < 0 && enter) found = at;
+  if (found < 0) return '';
+  return clean(lines[found]).replace(/^(?:[■⎿⚠•✗⏺∷?│]\s*)+/, '').trim();
+}
+
+// Scan newest first. A successful rerun, for example, supersedes a failure
+// still visible in the scrollback. Keep the fallback independent of raw text.
+function evidence(lines, name, agent) {
+  for (let at = lines.length - 1; at >= 0 && at >= lines.length - 10; at--) {
+    const line = lines[at];
+    if (agent && /^[›❯] /.test(line)) continue;
+    const plain = line.replace(/^[■⎿⚠•✗⏺∷]\s*/, '');
+    if (SIGNED_OUT.test(plain) || LOGIN.test(plain) || (agent && EXPIRED.test(plain)))
+      return { state: 'logged-out', summary: name + ' needs you to sign in.' };
+    // Programs can report a disconnect and the automatic retry on one line.
+    if (agent && RETRY.test(plain)) return { state: 'working', summary: name + ' is retrying.' };
+    if (agent && (/^[■∷⚠]/.test(line) || /^(?:stream|connection|request)\b/i.test(plain)) && DISCONNECTED.test(plain))
+      return { state: 'error', summary: name + ' lost its connection.' };
+    if (INPUT.test(line) || FIELD.test(line) || (!agent && at === lines.length - 1 && (ENTER.test(line) || (ASKS.test(line) && /\p{L}{2}/u.test(line)))) || (agent && /^[⏺•]/.test(line) && line.endsWith('?'))) {
+      const asked = question(lines, at);
+      if (asked && asked.length <= 200) return { state: 'waiting', summary: name + ' asks: ' + asked, quoted: true };
+      const item = /confirm|approval|proceed/i.test(line) ? 'confirmation' : 'your input';
+      return { state: 'waiting', summary: name + ' is waiting for ' + item + '.' };
+    }
+    const transfer = line.match(/\b(\d+%)\s+[\d.]+\s*\w+\/s/i);
+    // Elsewhere in an agent's text "Running" is only a word.
+    if ((BUSY.test(line) && (!agent || /^[•⏺✻⎿]|[…)]$/.test(line))) || (agent && SPINNER.test(line)) || INTERRUPT.test(line) || transfer || /^✻ .+ \(working\)$/.test(line)) {
+      const progress = transfer?.[1] || lines.slice(-5).join(' ').match(/\b\d{1,6}\/\d{1,6}\b/g)?.at(-1);
+      return { state: 'working', summary: name + ' is working' + (progress ? ' (' + progress + ')' : '') + '.' };
+    }
+    if ((agent && line.startsWith('■ ')) || ((!agent || /^[■∷⚠⎿]/.test(line)) && (FAILED.test(plain) || (!agent && COMMAND_FAILED.test(plain)) || /^(?:api error|error|fatal|\w+Error):|^[#✖] fail [1-9]/i.test(plain))))
+      return { state: 'error', summary: name + ' reported an error.' };
+    if (FINISHED.test(plain) || (agent && /^(?:done|complete|finished)(?:[.!]|$)/i.test(plain)))
+      return { over: clean(line).replace(/^[✓✔] /, '').slice(0, 120) };
+  }
+}
+
+function markers(tab, events) {
+  for (const event of events) {
+    if (event.kind === 'start') {
+      tab.running = true;
+      tab.exit = undefined;
+      tab.notice = undefined;
+    } else if (event.kind === 'end') {
+      // Some shells also emit a successful end at their very first prompt.
+      if (tab.running || tab.exit !== undefined || event.code) tab.exit = event.code;
+      tab.running = false;
+      tab.notice = undefined;
+    } else if (event.kind === 'notify') {
+      const said = [event.title, event.body].filter(Boolean);
+      // Claude Code sends this whenever it is idle, with nothing asked.
+      if (agentOf(tab.pane.command) && said.some((line) => /waiting for (?:your )?input/i.test(line))) continue;
+      const notice = evidence(said, 'The program', false);
+      if (!notice || notice.over) continue;
+      tab.notice = notice;
+    } else continue;
+    tab.version++;
+    tab.captureAt = 0;
+  }
+}
+
+function observe(tab, frame) {
+  const command = frame.command || tab.pane.command || '';
+  const agent = agentOf(command);
+  // tmux can see the new foreground program a frame before it paints.
+  // The screen still ends in its launch command and belongs to the shell.
+  if (agent && !tab.pane.dead && AGENT_LAUNCH.test(frame.text.slice(-1024).trimEnd())) {
+    return { command, text: '', rules: { state: 'starting', summary: agent + ' is starting.' }, version: tab.version, needsModel: false };
+  }
+  const { lines, asked, composer, answer = [] } = screenLines(frame.text, agent);
+  const shell = SHELL.test(command);
+  const program = /^[a-z][a-z0-9.+-]{0,25}$/i.test(command) ? command : 'The program';
+  const name = agent || (shell ? 'The command' : program);
+  const text = lines.join('\n').slice(-4096);
+  // A prompt plugin (e.g. git) may briefly be in the foreground after
+  // /quit. Only recognize a resume hint at the very end of the output.
+  const output = PROMPT.test(lines.at(-1)) ? lines.slice(0, -1) : lines;
+  const resumable = RESUMABLE.test(output.slice(-2).join('\n'));
+  let proof = tab.notice || evidence(lines, resumable ? 'Codex' : name, agent || resumable);
+  if (resumable && !tab.pane.dead && !tab.exit && proof?.state !== 'logged-out' && !AUTH_EVIDENCE.test(text)) {
+    const rules = { state: 'idle', summary: 'Codex disconnected. You can resume this session.' };
+    return { command, text, rules, version: tab.version, needsModel: false };
+  }
+  // A turn or a command that ended leaves the tab ready for the next.
+  const over = proof?.over;
+  if (over || (agent && asked)) proof = undefined; // a new request overtakes what is above it
+  if (agent && !proof) {
+    const last = answer.at(-1) ?? '';
+    if (asked) proof = { state: 'working', summary: agent + ' is working on your request.', quoted: true };
+    else if ((over || composer) && ASKS.test(last) && last.length <= 200) proof = { state: 'waiting', summary: agent + ' asks: ' + clean(last), quoted: true };
+    else if (over || !text || (composer && answer.length && !TOOL.test(lines.at(-1)) && !lines.at(-1).startsWith('⎿'))) {
+      const said = lead(answer);
+      proof = { state: 'idle', summary: said || agent + ' is ready.', quoted: Boolean(said) };
+    }
+  }
+  if (command === 'curl' && /% Total % Received/.test(text)) {
+    const percent = lines.at(-1)?.match(/^\d+ \S+ (\d{1,3}) \S+ /)?.[1];
+    if (percent !== undefined && Number(percent) < 100) proof = { state: 'working', summary: 'curl has received ' + percent + '%.' };
+  }
+  if (tab.pane.dead) proof = { state: 'ended', summary: 'The shell exited.' };
+  else if (shell && tab.exit !== undefined && proof?.state !== 'logged-out') {
+    proof = tab.exit
+      ? { state: 'error', summary: 'The command failed with exit code ' + tab.exit + '.' }
+      : { state: 'idle', summary: over ? 'Last command: ' + over : 'The last command succeeded.' };
+  } else if (shell && tab.running && tab.sample?.text === text && tab.version !== tab.sample.version && !tab.notice)
+    proof = { state: 'working', summary: name + ' is running.' };
+  const atPrompt = shell && !tab.running && (!lines.length || PROMPT.test(lines.at(-1)));
+  const fresh = atPrompt && lines.slice(0, -1).every((line) => /^Last login:/i.test(line));
+  // Without OSC marks, seeing the same prompt again tells us a command
+  // ended, even when its last output was a progress bar or question.
+  const returned = atPrompt && lines.some((line) => line.startsWith(lines.at(-1) + ' '));
+  if (returned && (proof?.state === 'working' || proof?.state === 'waiting')) proof = undefined;
+  let fallback = { state: 'working', summary: name + ' is active.' };
+  if (atPrompt) fallback = { state: 'idle', summary: over ? 'Last command: ' + over : 'The shell is ready.' };
+  else if (REPL.test(lines.at(-1))) fallback = { state: 'idle', summary: name + ' is ready.' };
+  const { quoted, ...rules } = proof ?? fallback;
+  const needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out';
+  return { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel };
+}
+
+// Even schema-constrained models can invent a percentage or a date from a counter or
+// declare success while a choice is still pending. Keep the observed status
+// and its short description if the generated sentence contradicts either.
+const FILLER = new Set('about after agent also been being claude code codex command currently developer from have into message program reported reports result session shows that their there this user with'.split(' '));
+// Most of its longer words are on the screen, in some form.
+function grounded(text, summary) {
+  const stems = (s) => (s.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((word) => !FILLER.has(word)).map((word) => word.slice(0, 5));
+  const said = stems(summary);
+  if (said.length < 3) return true;
+  const seen = new Set(stems(text));
+  return said.filter((stem) => seen.has(stem)).length >= said.length / 2;
+}
+
+function consistent(sample, result) {
+  const { state, summary } = result;
+  if (sample.certain && state !== sample.rules.state) return false;
+  if (sample.atPrompt && (state === 'working' || state === 'waiting')) return false; // the prompt is back
+  // An agent's questions are recognized without the model. Another program's
+  // is on its last line.
+  if (state === 'waiting' && !sample.certain && (sample.agent || !/[?:>\])]$/.test(sample.text))) return false;
+  if (!grounded(sample.text + ' ' + sample.rules.summary, summary)) return false;
+  if (state === 'logged-out' && !AUTH_EVIDENCE.test(sample.text)) return false;
+  const numbers = (s) => s.toLowerCase().match(/\b\d+(?:\.\d+)?(?:%|(?:st|nd|rd|th)\b)?/g) ?? [];
+  const visible = new Set(numbers(sample.text + ' ' + sample.rules.summary));
+  if (numbers(summary).some((n) => !visible.has(n))) return false;
+  if (state === 'waiting') {
+    if (/completed|successfully|already approved|accepted|\b(?:has|have|was|were) (?:selected|chosen|confirmed|approved)\b/i.test(summary)) return false;
+    return /ask|wait|approv|confirm|choos|decid|requir|need|request|prompt|which|select|enter|provide|input|allow|pick|answer|whether|\?/i.test(summary);
+  }
+  if (state === 'error') {
+    if (/\b(?:no|without|zero) (?:errors?|failures?)|completed successfully/i.test(summary)) return false;
+    return DISCONNECTED.test(summary) || /fail|error|invalid|denied|missing|cannot|could not|exit|exception|mismatch/i.test(summary);
+  }
+  if (state === 'working') return !/awaiting|waiting for (?:a |your |human |user )?(?:decision|input|confirmation)|must decide|\bidle\b/i.test(summary);
+  return true;
+}
+
+async function recoverMarkers(tab) {
+  // A new daemon can attach in the middle of a command. Read one bounded
+  // tail, then use only new events from the recorder. Live events win races.
+  try {
+    const { events } = await tab.pane.readRecent({ maxBytes: 65536 });
+    if (tab.version || tab.cancel.signal.aborted) return;
+    const scanner = new AlertScanner();
+    // Old notifications may have been answered since they were sent.
+    for (const [, kind, data] of events) {
+      if (kind === 'o') markers(tab, scanner.feed(data).filter((event) => event.kind === 'start' || event.kind === 'end'));
+    }
+  } catch {
+    // The first segment may not have been created yet.
+  }
+}
+
+// sync() is the recorder's periodic sweep, including when all tabs are
+// quiet. It drives retries without a per-tab polling timer. Never wait for
+// the model before reporting a command exit or sampling another tab.
+const RETRY_MS = 5000;
+const MAX_OUTAGE_MS = 60_000; // asking whether Ollama is back costs nothing
+const MAX_BAD_MS = 300_000; // a useless answer costs a whole inference
+const FRESH_MS = 15_000; // a changed screen may do better, sooner than that
+export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now, model = process.env.DTMUX_SUMMARY_MODEL || DEFAULT_MODEL, port }) {
+  const tabs = new Map();
+  const dirty = new Set();
+  const queued = new Set();
+  let captures = 0;
+  let inference = null;
+  let release;
+  let closed = false;
+
+  function publish(tab, update) {
+    if (tab.cancel.signal.aborted) return;
+    const last = tab.last;
+    if (last && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt) return;
+    tab.last = update;
+    onUpdate(tab.pane.key, { ...update, updatedAt: now() });
+  }
+
+  function publishRules(tab) {
+    const { rules, needsModel } = tab.sample;
+    if (!needsModel || !tab.failure) return publish(tab, { ...rules, model: 'rules' });
+    publish(tab, { ...rules, model: 'rules', error: modelProblem(tab.failure, model, port), retryAt: Number.isFinite(tab.inferAt) ? tab.inferAt : undefined });
+  }
+
+  async function capture(tab) {
+    dirty.delete(tab);
+    tab.capturing = true;
+    tab.captureAt = now() + 1500;
+    captures++;
+    try {
+      if (!tab.sample) await recoverMarkers(tab);
+      if (tab.cancel.signal.aborted) return;
+      const version = tab.version;
+      const frame = tab.pane.dead ? { text: '' } : await tab.pane.capture({ lines: 20 });
+      if (tab.cancel.signal.aborted || version !== tab.version) return;
+      const sample = observe(tab, frame);
+      const prev = tab.sample;
+      const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;
+      if (same && prev.text === sample.text) return;
+      tab.sample = sample;
+      if (isBadAnswer(tab.failure) && prev?.text !== sample.text) tab.inferAt = Math.min(tab.inferAt, tab.triedAt + FRESH_MS);
+      if (!same || !sample.needsModel || tab.last?.model === 'rules' || (sample.certain && tab.last.state !== sample.rules.state)) publishRules(tab);
+      if (model !== 'off' && sample.needsModel) queued.add(tab);
+      else queued.delete(tab);
+    } catch {
+      if (tab.cancel.signal.aborted) return;
+      queued.delete(tab);
+      tab.version++;
+      dirty.add(tab);
+      tab.captureAt = now() + 2000;
+      publish(tab, { state: 'unavailable', summary: 'Waiting for the terminal screen.', model: 'rules' });
+    } finally {
+      tab.capturing = false;
+      captures--;
+      pump();
+    }
+  }
+
+  async function infer(tab) {
+    const sample = tab.sample;
+    const { command, text, rules, certain } = sample;
+    const current = () => !tab.cancel.signal.aborted && sample.version === tab.version &&
+      command === tab.sample.command && rules.state === tab.sample.rules.state && tab.sample.needsModel;
+    tab.triedAt = now();
+    tab.inferAt = tab.triedAt + 6000;
+    try {
+      const frame = { command, text };
+      if (certain) Object.assign(frame, { hint: rules.summary, state: rules.state });
+      const result = await summarizeScreen(frame, { model, port, signal: tab.cancel.signal, attempt: isBadAnswer(tab.failure) ? tab.failures : 0 });
+      if (tab.failure) journal('watcher.model.recovered', { after: tab.failure, failures: tab.failures });
+      tab.failure = undefined;
+      tab.failures = 0;
+      // Continuous progress can outpace inference. Report the last completed
+      // observation while it is still running, but never a superseded choice.
+      const usable = current() && (sample === tab.sample || (rules.state === 'working' && result.state === 'working'));
+      // What is still in the foreground runs, however quiet: a server, say. Only
+      // a prompt of its own, as in a REPL, makes it idle.
+      if (!certain && !sample.atPrompt && ['idle', 'working'].includes(result.state)) result.state = REPL.test(text.split('\n').at(-1)) ? 'idle' : 'working';
+      if (usable && consistent(sample, result)) publish(tab, { ...result, model });
+      else if (usable) publishRules(tab);
+      else if (tab.last?.error) publish(tab, { ...tab.last, error: undefined, retryAt: undefined });
+    } catch (err) {
+      if (tab.cancel.signal.aborted) return;
+      if (tab.sample.needsModel) queued.add(tab);
+      failed(tab, err);
+    }
+  }
+
+  // Try again for as long as the tab is there, less and less often.
+  function failed(tab, err) {
+    const code = err.code ?? 'unknown';
+    const bad = isBadAnswer(code);
+    if (tab.failure !== code) journal('watcher.model.failed', { code, model, ...err.detail });
+    tab.failures = tab.failure && isBadAnswer(tab.failure) === bad ? tab.failures + 1 : 1;
+    tab.failure = code;
+    const wait = Math.min(RETRY_MS * 2 ** Math.min(tab.failures - 1, 20), bad ? MAX_BAD_MS : MAX_OUTAGE_MS);
+    tab.inferAt = code === 'config' ? Infinity : now() + wait;
+    publishRules(tab);
+  }
+
+  function pump() {
+    if (closed) return;
+    for (const tab of dirty) {
+      if (captures >= 2) break;
+      if (!tab.capturing && now() >= tab.captureAt) void capture(tab);
+    }
+    if (inference) return;
+    for (const tab of queued) {
+      if (tab.capturing || now() < tab.inferAt) continue;
+      queued.delete(tab);
+      inference = infer(tab).finally(() => {
+        inference = null;
+        pump();
+      });
+      break;
+    }
+  }
+
+  function sync(panes) {
+    if (closed) return;
+    const keys = new Set(panes.map((pane) => pane.key));
+    for (const [key, tab] of tabs) {
+      if (keys.has(key)) continue;
+      tab.cancel.abort();
+      tabs.delete(key);
+      dirty.delete(tab);
+      queued.delete(tab);
+    }
+    for (const pane of panes) {
+      const tab = tabs.get(pane.key);
+      if (!tab) {
+        const entry = { pane, cancel: new AbortController(), version: 0, captureAt: 0, inferAt: 0, triedAt: 0, failures: 0, failure: undefined };
+        tabs.set(pane.key, entry);
+        dirty.add(entry);
+        continue;
+      }
+      if (tab.pane.command !== pane.command || tab.pane.dead !== pane.dead) {
+        tab.version++;
+        dirty.add(tab);
+        tab.captureAt = 0;
+        tab.notice = undefined;
+        if (!SHELL.test(pane.command)) tab.exit = undefined;
+      }
+      tab.pane = pane;
+    }
+    if (tabs.size && model !== 'off') release ??= retainOllama();
+    else if (release) {
+      release();
+      release = undefined;
+    }
+    pump();
+  }
+
+  function activity(key, info) {
+    const tab = tabs.get(key);
+    if (!tab) return;
+    dirty.add(tab);
+    tab.notice = undefined;
+    markers(tab, info.events ?? []);
+    pump();
+  }
+
+  async function close() {
+    closed = true;
+    for (const tab of tabs.values()) tab.cancel.abort();
+    tabs.clear();
+    dirty.clear();
+    queued.clear();
+    await inference;
+    await release?.();
+  }
+
+  return { sync, activity, close };
+}

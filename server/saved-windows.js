@@ -13,6 +13,8 @@
 // `branch`: the git branch `dir` was on. `agent`: { name, command }, the coding
 // agent that ran there and the command that resumes it (see agent-close.js).
 // `remote`: { name, host, address?, upSince? }, for a tab on a remote VM (see remotes.js).
+// `tracked`: a tracked local tab (see tracker.js); `trackedPane`, which of its
+// panes is the recorded one, when not the first.
 // `panes`, `layout`, `activePane`: a window of more than one pane, pane by
 // pane (see window-panes.js); `dir` and `agent` are then its active pane's.
 import fs from 'node:fs';
@@ -38,7 +40,7 @@ const isEntry = (e) =>
 const cleanAgent = (agent) =>
   agent && typeof agent.name === 'string' && typeof agent.command === 'string' && agent.command ? { name: agent.name, command: agent.command } : null;
 
-function clean({ id, name, autoName, dir, branch, agent, remote, watch, panes, layout, activePane }) {
+function clean({ id, name, autoName, dir, branch, agent, remote, watch, tracked, trackedPane, panes, layout, activePane }) {
   const e = { id, name, autoName: Boolean(autoName), dir };
   if (remote && typeof remote.name === 'string' && typeof remote.host === 'string' && remote.name && remote.host) {
     e.remote = { name: remote.name, host: remote.host };
@@ -61,6 +63,10 @@ function clean({ id, name, autoName, dir, branch, agent, remote, watch, panes, l
       e.layout = layout;
       e.activePane = Number.isInteger(activePane) && activePane >= 0 && activePane < panes.length ? activePane : 0;
     }
+  }
+  if (tracked === true && !e.remote && !e.watch) {
+    e.tracked = true;
+    if (e.panes && Number.isInteger(trackedPane) && trackedPane > 0 && trackedPane < e.panes.length) e.trackedPane = trackedPane;
   }
   return e;
 }
@@ -169,7 +175,7 @@ export function addSaved(session, entry) {
 // Without that, the window tmux must create to start a session after a
 // restart (a shell in ~) would add another copy to the list on every stop.
 const sameLook = (a, b) =>
-  !a.watch && !b.watch && a.name === b.name && a.dir === b.dir && a.autoName === b.autoName && a.remote?.host === b.remote?.host;
+  !a.watch && !b.watch && !a.tracked && !b.tracked && a.name === b.name && a.dir === b.dir && a.autoName === b.autoName && a.remote?.host === b.remote?.host;
 export function saveOnStop(live) {
   const next = new Map();
   for (const w of [...live].sort((a, b) => a.index - b.index)) {
