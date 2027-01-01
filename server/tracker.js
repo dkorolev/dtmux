@@ -733,6 +733,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
       key: `${uid}/${rec}`, windowId: p.windowId, paneId: p.paneId, active: p.active,
       command: f.command ?? '', title: f.title ?? '', cwd: f.cwd ?? '', cols: f.cols, rows: f.rows, dead,
       recordingDir: dir,
+      remote: true,
       async capture() {
         if (!r.live || typeof r.frame.text !== 'string') throw new Error('No screen yet');
         return { ...r.frame, source: sourceOf(rec, r.frame) };

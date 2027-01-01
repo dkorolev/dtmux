@@ -10,9 +10,13 @@ import { shellQuote } from './agent-resume.js';
 import { quote } from './tmux-control.js';
 import { WATCH_FORMAT } from './tmux-watch.js';
 import { REMOTE_OPTION } from './remotes.js';
-import { endsInKeys, isSessionPicker, resumeAsked, resumeFrom } from './agent-exit.js';
-import { RECENT, recentOf, screenFor } from './screen-text.js';
-import { giveInput, runHere } from './tab-input.js';
+import { endsInKeys, isSessionPicker, resumeAsked, resumeFrom, withoutPickers } from './agent-exit.js';
+import { RECENT, recentOf, screenFor, scrub } from './screen-text.js';
+import { glance } from './pane-watcher.js';
+import { giveInput, makeKeyboard, runHere } from './tab-input.js';
+import { KEYS_SCHEMA, asksSecret, forModel, fromModel, keysAsked, planHere, planOf, showSteps } from './key-plan.js';
+import { KeyStop, runKeys } from './key-run.js';
+import { readMenu } from './tab-menu.js';
 import { DEFAULT_MODEL, modelProblem, requestLocal } from './watcher-ollama.js';
 
 // The field's name says what goes in it. Asked for just "input", a small model
@@ -165,8 +169,12 @@ export async function draftInput({ instruction, program, agent, screen = '', pla
 // Of an error, `code` says which it is, for what the page offers then.
 const STALE = 'The tab or program changed. Check the terminal and preview again.';
 const busy = (what) => `${what} is running in this tab. Wait until it is done, or use the terminal.`;
-const PICKER = 'This tab waits for a choice from a list. Make it in the terminal first.';
+const PICKER = 'A list to choose from is open in this tab.';
+const NO_KEYS = 'dtmux can press keys only in a tracked tab on this computer.';
+const ASKS_SECRET = 'This asks for a password, a key or a code. Nothing is typed there for you. Say “press Esc” or “press Ctrl+C” to leave it.';
 const EMPTY_PROMPT = 'The terminal is not at an empty shell or coding agent prompt. Finish or clear what is there first.';
+// `#{window_active}` is 1 in here for a tab that need not be in front, see
+// `behind` below.
 const TARGET = [
   '#{window_id}', '#{pane_pid}', '#{pane_current_command}', '#{bracket_paste_flag}',
   '#{window_active}', '#{window_panes}', '#{pane_dead}', '#{pane_in_mode}',
@@ -230,7 +238,7 @@ function promptOf(agent, { x, y, lines: [line = '', ...following] }) {
 // to this live shell and the program accepting input in it as well.
 // `recent`: also what the terminal shows, see recentOf().
 // -> { target, and how to reach it }. Only `target` has to stay the same.
-async function inspect(tmux, view, { w, uid }, checkPrompt, { run, recent }) {
+async function inspect(tmux, view, { w, uid }, checkPrompt, { run, recent, format = TARGET }) {
   const tab = view.windows.find((entry) => entry.id === w && entry.uid === uid);
   const panes = view.panes.filter((entry) => entry.window === w);
   if (!tab?.active || tab.watch || tab.remote || tab.deleting || panes.length !== 1 ||
@@ -240,7 +248,7 @@ async function inspect(tmux, view, { w, uid }, checkPrompt, { run, recent }) {
     windowInfo(tmux, w, (err, list) => err ? reject(err) : resolve(list));
   });
   if (info.length !== 1 || info[0].id !== pane) throw new ControlError(STALE);
-  const [meta] = await tmux.command(`display -p -t ${pane} ${quote(TARGET + '\t#{cursor_x}\t#{cursor_y}')}`);
+  const [meta] = await tmux.command(`display -p -t ${pane} ${quote(format + '\t#{cursor_x}\t#{cursor_y}')}`);
   const [identity, x, y] = meta.split('\t');
   const [win, pid, command, bracket] = identity.split('|');
   if (win !== w || !/^\d+$/.test(pid) || !/^[\w.-]+$/.test(command) || !/^[01]$/.test(bracket) ||
@@ -248,8 +256,8 @@ async function inspect(tmux, view, { w, uid }, checkPrompt, { run, recent }) {
   const { running, dir } = info[0];
   const target = { ...recipient({ command, running, pid }), pane, identity, dir };
   if (checkPrompt) Object.assign(target, promptOf(target.agent, { x, y, lines: await tmux.command(`capture-pane -p -e -t ${pane} -S ${y} -E -`) }));
-  const shown = recent && recentOf(await tmux.command(`capture-pane -p -J -t ${pane} -S -${RECENT}`), target.agent);
-  return { target, format: TARGET, run, shown };
+  const shown = recent && recentOf(withoutPickers(await tmux.command(`capture-pane -p -J -t ${pane} -S -${RECENT}`)), target.agent);
+  return { target, format, run, shown };
 }
 
 // "Resume the coding agent" needs no model: the agent said how as it left.
@@ -280,9 +288,75 @@ async function deliver({ target, format, run }, input) {
 // One outstanding draft per page, consumed *before* any asynchronous work on
 // Send. A reconnect, a cancelled preview or a duplicate click cannot replay it.
 // `run` runs a script on this computer, see tab-input.js.
+// `behind`: the tab need not be in front, for one who does not look at it.
+// `view()` can take its time.
 // `onModel({ id, model })`: the terminal was looked at, and a model is asked now.
-export function makeTabControl({ tmux, send, view, onModel = () => {}, draft = draftInput, run = runHere }) {
+export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = false, draft = draftInput, askLocal = requestLocal, keyboard = null, run = runHere }) {
   const model = process.env.DTMUX_CONTROL_MODEL || DEFAULT_MODEL;
+  const format = behind ? TARGET.replace('#{window_active}', '1') : TARGET;
+  const keys = keyboard ?? makeKeyboard({ run, format });
+  const tabOf = async ({ w, uid }) => (await view()).windows.find((entry) => entry.id === w && entry.uid === uid);
+  const canPress = (tab) => Boolean(tab?.active && tab.tracked && !tab.remote && !tab.watch && !tab.deleting);
+  // This tab as it is now, for keys: only its one pane, and who runs in it.
+  async function inspectKeys(request) {
+    const tab = await tabOf(request);
+    const panes = (await view()).panes.filter((entry) => entry.window === request.w);
+    if (!canPress(tab) || panes.length !== 1 || !/^@\d+$/.test(request.w)) throw new ControlError(STALE);
+    const pane = panes[0].id;
+    const info = await new Promise((resolve, reject) => windowInfo(tmux, request.w, (err, list) => (err ? reject(err) : resolve(list))));
+    const frame = await keys.look(pane);
+    if (info.length !== 1 || info[0].id !== pane || !frame) throw new ControlError(STALE);
+    const [win, pid, command, bracket] = frame.identity.split('|');
+    if (win !== request.w || frame.identity !== `${win}|${pid}|${command}|${bracket}|1|1|0|0||`) throw new ControlError(STALE);
+    const agent = info[0].running?.agent || agentOf(command);
+    return { pane, frame, command, agent, menu: readMenu(frame.rows, agent), agentPid: info[0].running?.pid ?? null };
+  }
+  // What to press for it -> { seen, plan, model } or throws, with a question
+  // where the instruction leaves one.
+  async function planKeys(request, msg, onAsk) {
+    const seen = await inspectKeys(request);
+    const { frame, menu, agent, command } = seen;
+    const program = agent || command;
+    const asked = msg.keys ? null : keysAsked(msg.instruction);
+    const named = msg.keys ?? asked?.steps;
+    if (asksSecret(frame) && !(Array.isArray(named) && named.every((s) => ['esc', 'ctrl+c'].includes(s?.key)))) throw new ControlError(ASKS_SECRET, 'secret');
+    let made = msg.keys ? planOf(msg.keys, frame.rows, menu) : planHere(msg.instruction, { rows: frame.rows, menu });
+    let by = null;
+    if (!made) {
+      by = model;
+      onAsk(by);
+      const facts = { instruction: msg.instruction, program, rows: frame.rows, menu };
+      const { system, content } = forModel(facts);
+      made = fromModel(await askLocal({ system, content, format: KEYS_SCHEMA, numPredict: 256, model, signal: request.controller.signal }), facts);
+    }
+    if (made.ask) throw new ControlError(made.ask, 'ask');
+    return { seen, plan: made.plan, model: by, program };
+  }
+  async function pressKeys(request, reply) {
+    const { seen, plan } = request.keys;
+    try {
+      const live = await inspectKeys(request).catch(() => null);
+      if (!live || live.pane !== seen.pane || live.agent !== seen.agent || live.agentPid !== seen.agentPid) throw new KeyStop(STALE, 'no');
+      const shell = seen.frame.identity.split('|').slice(0, 2).join('|');
+      const check = async ({ identity }, last) => {
+        const tab = await tabOf(request);
+        if (current !== request) throw new Error('It was stopped.');
+        if (!canPress(tab) || (await view()).panes.filter((p) => p.window === request.w).length !== 1) throw new Error('This tab is no longer in front, or it changed.');
+        // Enter can start another program, but not in another terminal.
+        if (last ? !identity.startsWith(`${shell}|`) : identity !== seen.frame.identity) throw new Error('Another program is there now.');
+      };
+      const done = await runKeys(plan, { keyboard: keys, pane: seen.pane, agent: seen.agent, check });
+      if (current !== request) return;
+      const after = await inspectKeys(request).catch(() => null);
+      const now = after && glance(after.agent ? after.agent.toLowerCase().split(' ')[0] : after.command, after.frame.rows).said.at(-1);
+      reply({ ran: true, outcome: done.outcome, closed: done.closed, again: plan.again && done.outcome === 'changed', now: now ? scrub(now).slice(0, 240) : '', list: after?.menu?.kind ?? null });
+    } catch (err) {
+      const pressed = err instanceof KeyStop ? err.pressed : 'unknown';
+      if (current === request) reply({ error: err instanceof KeyStop ? err.message : 'It is not known how far this got.', pressed });
+    } finally {
+      if (current === request) close();
+    }
+  }
   let current;
   function close() {
     current?.controller.abort();
@@ -300,17 +374,44 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, draft = d
     if (current?.sending) return;
     if (action === 'preview') {
       close();
-      if (typeof msg.instruction !== 'string' || !msg.instruction.trim() || msg.instruction.length > 2048)
+      if ((!msg.keys || !behind) && (typeof msg.instruction !== 'string' || !msg.instruction.trim() || msg.instruction.length > 2048))
         return reply({ error: 'Enter an instruction of up to 2048 characters.' });
+      if (!behind) delete msg.keys;
       const request = { id, w: msg.w, uid: msg.uid, controller: new AbortController() };
       current = request;
+      const onAsk = (by) => {
+        request.asked = true;
+        onModel({ id, model: by });
+      };
       try {
-        const { target, shown } = await inspect(tmux, view(), request, true, { run, recent: true });
+        // Keys that are named are for any program. Else those are for where
+        // no line can be typed.
+        let blocked = null;
+        let found = null;
+        const tab = await tabOf(request);
         if (current !== request) return;
+        if (msg.keys || (keysAsked(msg.instruction)?.pressed && canPress(tab))) blocked = true;
+        else {
+          found = await inspect(tmux, await view(), request, true, { run, recent: true, format }).catch((err) => {
+            if (!['prompt', 'busy', 'session', 'item'].includes(err.code)) throw err;
+            if (!canPress(tab)) throw ['session', 'item'].includes(err.code) ? new ControlError(`${PICKER} ${NO_KEYS}`, err.code) : err;
+            blocked = true;
+          });
+        }
+        if (current !== request) return;
+        if (blocked) {
+          if (!canPress(tab)) throw new ControlError(NO_KEYS);
+          const { seen, plan, model: by, program } = await planKeys(request, msg, onAsk);
+          if (current !== request) return;
+          request.keys = { seen, plan };
+          request.ticket = randomUUID();
+          request.expires = Date.now() + 5 * 60_000;
+          return reply({ ticket: request.ticket, program, agent: Boolean(seen.agent), model: by, plan: { title: plan.title, about: plan.about, question: plan.question ?? '', keys: showSteps(plan.steps), again: plan.again } });
+        }
+        const { target, shown } = found;
         const known = target.agent ? null : resumeDraft(msg.instruction, shown);
         if (!known) {
-          request.asked = true;
-          onModel({ id, model });
+          onAsk(model);
         }
         const { input, model: source, resume } = known ?? await draft(
           { instruction: msg.instruction, program: target.program, agent: target.agent, screen: screenFor(shown) },
@@ -334,20 +435,21 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, draft = d
       }
       return;
     }
-    if (action !== 'send') return;
+    if (action !== 'send' && action !== 'press') return;
     const request = current;
-    if (!request?.ticket || request.id !== id || request.ticket !== msg.ticket || Date.now() > request.expires)
-      return reply({ error: 'Preview this request again before sending.', pasted: 'no' });
+    if (!request?.ticket || request.id !== id || request.ticket !== msg.ticket || Date.now() > request.expires || Boolean(request.keys) !== (action === 'press'))
+      return reply({ error: 'Preview this request again before sending.', pasted: 'no', pressed: 'no' });
     request.sending = true;
+    if (request.keys) return pressKeys(request, reply);
     let pasted = false;
     let entering = false;
     try {
       if (!oneLine(msg.input)) throw new ControlError('Use one line of plain text, up to 2048 characters.');
       const target = request.target;
       const check = async () => {
-        const live = await inspect(tmux, view(), request, !pasted, { run, recent: Boolean(request.resume) && !pasted });
+        const live = await inspect(tmux, await view(), request, !pasted, { run, recent: Boolean(request.resume) && !pasted, format });
         if (live.shown && resumeDraft(request.resume.instruction, live.shown).input !== request.resume.input) throw new ControlError(STALE);
-        const tab = view().windows.find((entry) => entry.id === request.w && entry.uid === request.uid);
+        const tab = await tabOf(request);
         if (current !== request || !tab?.active || Object.keys(live.target).some((k) => live.target[k] !== target[k])) throw new ControlError(STALE);
         return { ...live, target };
       };

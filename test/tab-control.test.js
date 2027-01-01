@@ -478,7 +478,7 @@ test('nothing is drafted for, or pasted into, a list that a coding agent shows',
     const f = fixture(() => assert.fail('no model'));
     Object.assign(f.terminal, { program: 'claude', prompt, following: list });
     await f.control.handle({ ...preview, instruction: 'resume the first one' });
-    assert.match(f.replies[0].error, /waits for a choice from a list/);
+    assert.match(f.replies[0].error, /list to choose from is open.*only in a tracked tab on this computer/);
     assert.deepEqual([f.replies[0].code, f.replies[0].asked, f.told], ['session', false, []]);
   }
   const other = fixture(() => assert.fail('no model'));

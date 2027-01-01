@@ -42,7 +42,7 @@ test('a tab with such a list waits for a choice, and no title leaves it', async 
   for (const name of NAMES) {
     const agent = agentIn(name);
     const updates = await look(t, agent === 'Codex' ? 'codex' : 'claude', screen(name));
-    assert.deepEqual(updates.map((u) => [u.state, u.summary]), [['waiting', `${agent} is waiting for you to choose a session to resume.`]], name);
+    assert.deepEqual(updates.map((u) => [u.state, u.summary]), [['waiting', `${agent} is waiting for you to choose a session to resume. You can say which in an instruction, such as “open the latest”.`]], name);
     assert.doesNotMatch(JSON.stringify(updates), TITLES, name);
     assert.equal(updates[0].choice, 'session', name);
   }
@@ -71,4 +71,14 @@ test('another list that an agent shows is told of as one, and a prompt as none',
   assert.equal((await look(t, 'claude', asks)).at(-1).choice, 'item');
   assert.equal((await look(t, 'zsh', asks)).at(-1).choice, undefined);
   assert.equal((await look(t, 'claude', ['⏺ Saved the report.', '', '─'.repeat(30), '❯ ', '─'.repeat(30)])).at(-1).choice, undefined);
+});
+
+test('a list on a machine is not said to take an instruction', async (t) => {
+  const updates = [];
+  const watcher = createPaneWatcher({ model: 'off', onUpdate: (key, u) => updates.push(u) });
+  t.after(() => watcher.close());
+  const text = screen('claude-sessions-53').join('\n');
+  watcher.sync([{ key: 'one', command: 'claude', remote: true, readRecent: async () => ({ events: [] }), capture: async () => ({ command: 'claude', text }) }]);
+  for (let i = 0; i < 6; i++) await setImmediate();
+  assert.deepEqual(updates.map((u) => [u.state, u.summary]), [['waiting', 'Claude Code is waiting for you to choose a session to resume.']]);
 });
