@@ -20,7 +20,8 @@ import { resumeCommand } from './agent-resume.js';
 import { recordBranches } from './git-branch.js';
 import { REMOTE_FORMAT, parseRemote } from './remotes.js';
 import { WATCH_FORMAT, parseWatch } from './tmux-watch.js';
-import { listPanes, panesOf, windowAgent } from './window-panes.js';
+import { TRACK_FORMAT } from './tracker.js';
+import { listPanes, panesOf, trackedOf, windowAgent } from './window-panes.js';
 import { journal } from './debug-journal.js';
 
 export const SNAPSHOT_FILE = path.join(STATE_DIR, 'live-windows.json');
@@ -34,6 +35,7 @@ export const LIVE_FORMAT = [
   '#{pane_current_path}',
   REMOTE_FORMAT,
   WATCH_FORMAT,
+  TRACK_FORMAT,
   '#{window_name}',
 ].join('\t');
 
@@ -46,7 +48,7 @@ export function parseLive(out, agents = new Map(), windows = new Map()) {
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const [session, index, id, auto, windowId, paneDir, remote, watchVal, ...name] = line.split('\t');
+      const [session, index, id, auto, windowId, paneDir, remote, watchVal, tracked, ...name] = line.split('\t');
       const where = parseRemote(remote);
       const win = windows.get(windowId) ?? { panes: [...agents.values()].filter((a) => a.window === windowId).map((a) => ({ id: a.pane, active: a.active })) };
       const agent = windowAgent(win, agents);
@@ -63,7 +65,7 @@ export function parseLive(out, agents = new Map(), windows = new Map()) {
         remote: where,
         watch,
         name: name.join('\t'),
-        ...(where || watch ? {} : panesOf(windows.get(windowId), agents)),
+        ...(where || watch ? {} : { ...panesOf(windows.get(windowId), agents), ...trackedOf(tracked === '1', windows.get(windowId)) }),
       };
     });
 }

@@ -29,6 +29,12 @@ export function remoteExec() {
   return [process.execPath, [path.join(repoRoot(), 'bin', 'dtmux-remote.js')]];
 }
 
+// [executable, argv before the recorder's own arguments] for a tracked tab.
+export function recorderExec() {
+  if (isSea()) return [process.execPath, ['--record']];
+  return [process.execPath, [path.join(repoRoot(), 'bin', 'dtmux-record.js')]];
+}
+
 // What the page shows for starting the daemon again. Quoted for a shell,
 // then escaped for the attribute it is written into.
 export function startCommand() {

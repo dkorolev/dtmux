@@ -62,8 +62,9 @@ const SLOW_COMMAND_MS = 500;
 export class TmuxControl extends EventEmitter {
   // Attach to `session`, creating it at cols x rows if it does not exist, its
   // first window in `cwd` and, when given, named `windowName` and running
-  // `command` (a shell command) instead of a shell.
-  constructor({ session, cols, rows, cwd, windowName, command }) {
+  // `command` (a shell command) instead of a shell. `then`: more tmux
+  // commands (argument lists) to run before tmux reads the shell's output.
+  constructor({ session, cols, rows, cwd, windowName, command, then = [] }) {
     super();
     this.session = session;
     const env = { ...process.env, TERM: 'xterm-256color' };
@@ -71,7 +72,8 @@ export class TmuxControl extends EventEmitter {
     delete env.TMUX_PANE;
     this.proc = spawn(
       TMUX_BIN,
-      tmuxArgs('-C', 'new-session', '-A', '-s', session, '-x', String(cols), '-y', String(rows), '-c', cwd, ...(windowName ? ['-n', windowName] : []), ...(command ? [command] : [])),
+      // -u: in a locale without UTF-8 tmux prints "_" for a tab and for what is not ASCII.
+      ['-u', ...tmuxArgs('-C', 'new-session', '-A', '-s', session, '-x', String(cols), '-y', String(rows), '-c', cwd, ...(windowName ? ['-n', windowName] : []), ...(command ? [command] : []), ...then.flatMap((args) => [';', ...args]))],
       { env, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     this._buf = Buffer.alloc(0);

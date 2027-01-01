@@ -50,7 +50,7 @@ test('the event loop keeps running while a snapshot waits for Git', async (t) =>
 case "$3" in
   display) echo 123 ;;
   list-sessions) echo work ;;
-  list-windows) echo 'work\t0\tuid\t0\t@1\t/repo\t\t\tproject' ;;
+  list-windows) echo 'work\t0\tuid\t0\t@1\t/repo\t\t\t\tproject' ;;
   list-panes)
     if [ "$4" = "-a" ]; then
       echo '@1\tlayout\t%1\t1\t/repo'

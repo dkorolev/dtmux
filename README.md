@@ -356,6 +356,87 @@ so it outlasts a reload and a soft restart. dtmux reads pane output only
 while a page is connected, and a remote tab's machine tmux keeps OSC
 notifications to itself, so there only the bell comes through.
 
+## Tracked tabs
+
+A tracked tab is a local tab that dtmux records from its first byte and
+summarizes while it runs. To open one, right-click `+` and choose **New
+tracked tab**. This works from the idle page too.
+
+A red dot marks the tab. The dot is hollow when nothing is being recorded.
+The tab's header also shows Waiting, Logged out or Failed when the tab may need
+you. Waiting means that a question on the screen needs your answer.
+
+Click or tap the header of the tab you are on to flip between its terminal and
+its summary. From the keyboard, press Enter or Space on the focused header.
+Each tab keeps the view you left it in. **Show summary** and **Show terminal**
+in the menu (right-click or long-press the header) do the same and also work for
+tabs in the background.
+
+The summary shows the tab's state, what it is doing and what it did before. The
+terminal keeps running underneath at the same size, and your typing does not
+reach it. Idle means that nothing is running and the tab can take its next
+command or request, whatever finished before. Recognition may be imperfect, so
+check the terminal before you rely on a state or summary.
+
+### Recordings
+
+- Recordings are asciicast v2 files in `~/.dtmux/recordings`. Click **Copy
+  recording folder** in the summary to get the path, and play a file with
+  `asciinema play`.
+- Keystrokes are not recorded. Everything the terminal prints is recorded,
+  including echoed input and any secrets. Only your user account can read the
+  files.
+- Recording continues while no browser is connected and through a soft
+  restart. It ends when the shell closes. Reopening a dotted tab starts a new
+  recording in the same history of summaries.
+- Only the shell that the tab started with is recorded, even if you split the
+  tab. Ordinary, remote and watched tabs are never recorded.
+- Each recording keeps its newest 8 files. A new file starts after the write
+  that takes the current one past 4 MiB, so files can be slightly larger.
+- Recordings of closed shells are deleted after 7 days. The oldest are deleted
+  sooner if closed recordings take more than 2 GiB together.
+- Replay is best effort where files meet. Each later file starts with a
+  picture of the screen, which can repeat a little of the output.
+
+### Stored summaries
+
+Every distinct summary is kept in `~/.dtmux/recordings/<tab ID>/summaries.jsonl`,
+whether it came from the rules or a model. The summary view shows the latest 50
+and folds quick updates together, but the file has them all.
+
+dtmux never deletes or shortens these files. They outlast the recordings, and
+closing or forgetting a tab keeps them too. Only your user account can read
+them. Delete a tab's folder yourself if you no longer want its history. If a
+summary cannot be written, the summary view says so, dtmux tries again, and the
+recording goes on.
+
+### Local model
+
+Summaries work without a model by using fixed rules. For better ones, install
+[Ollama](https://ollama.com) and run `ollama pull gemma3:1b`, which downloads
+about 0.8 GB. dtmux never downloads a model itself. Everything stays on this
+computer.
+
+When a program shows a question, or a coding agent has ended its turn, the
+summary quotes the question or the start of the answer instead of asking the
+model.
+
+If the model cannot be used, the rules write the summary. The summary view says
+what is wrong and when the model is asked again. dtmux keeps trying while the
+tab is open, less often each time. It waits at most a minute when Ollama is
+unavailable and at most five minutes when the model's answers are unusable.
+
+dtmux uses an Ollama service that is already running and leaves it alone. If
+none is running, dtmux starts the installed Ollama on demand for a tracked tab,
+and stops it when it is no longer needed.
+
+Set these variables when you start dtmux to change the defaults.
+
+| Variable              | Effect                                                    |
+| --------------------- | --------------------------------------------------------- |
+| `DTMUX_SUMMARY_MODEL` | Installed model for summaries, or `off` to use only rules |
+| `DTMUX_OLLAMA_PORT`   | Port on 127.0.0.1 of a running Ollama. dtmux then never starts one |
+
 ## Popups
 
 A popup about a tab (the resume command an agent printed as it left, the
@@ -439,7 +520,8 @@ in-memory daemon state that is not in tmux, on disk, or in the hand-over.
   The host must already be trusted and reachable with non-interactive SSH. Closing or disconnecting the watcher
   leaves the remote session running. A disconnected watcher keeps its slot
   as a dotted tab and can be reopened with a click.
-- Right-click a tab for its menu. On a live tab, Disconnect saves the window
+- Right-click a tab for its menu. A click on the selected tab does nothing,
+  unless it is a [tracked tab](#tracked-tabs). On a live tab, Disconnect saves the window
   (name, directory, id) and closes it, so it turns dotted in place; tapping
   it starts it again. Disconnecting the last window leaves the page showing
   the dotted tabs, with nothing running. On a dotted tab, Reopen starts it
@@ -484,6 +566,12 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/app.js`            | HTTP, static files, WebSocket routing, health check  |
 | `server/tmux-control.js`   | tmux control-mode protocol client                    |
 | `server/tmux-session.js`   | bridges one browser connection to a tmux session     |
+| `server/tracker.js`        | starts and follows recordings and tells the watcher  |
+| `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
+| `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
+| `server/cast-reader.js`    | reads those files while they are written             |
+| `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
+| `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |
 | `server/pane-alerts.js`    | finds notifications, command ends and bells in pane output |
 | `server/shell-integration.js` | the rc-file lines `dtmux shell-integration` prints |

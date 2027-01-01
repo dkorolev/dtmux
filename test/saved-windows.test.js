@@ -85,9 +85,9 @@ test('saved windows keep their branch and agent, and drop anything else', () => 
 test('a window of several panes keeps each pane and its layout', async () => {
   const { parsePanes, panesOf, agentsByPane } = await import('../server/window-panes.js');
   const out = [
-    '@1\tb373,160x40,0,0{80x40,0,0,3,79x40,81,0}\t%3\t0\t/tmp',
-    '@1\tb373,160x40,0,0{80x40,0,0,3,79x40,81,0}\t%4\t1\t/usr',
-    '@2\tabcd,80x24,0,0,5\t%5\t1\t/',
+    '@1\tb373,160x40,0,0{80x40,0,0,3,79x40,81,0}\t%3\t0\t\t/tmp',
+    '@1\tb373,160x40,0,0{80x40,0,0,3,79x40,81,0}\t%4\t1\t\t/usr',
+    '@2\tabcd,80x24,0,0,5\t%5\t1\t\t/',
   ].join('\n');
   const windows = parsePanes(out);
   assert.equal(windows.get('@1').panes.length, 2);
@@ -132,7 +132,7 @@ test('crash recovery saves watcher targets and preserves separate tabs for the s
   const { parseLive } = await import('../server/live-snapshot.js');
   const watch = { host: 'observer@example.invalid', session: 'work' };
   addSaved('watchers', { id: 'dotted', name: 'watch', dir: '/tmp', watch });
-  const recovered = parseLive('watchers\t0\tlive\t0\t@1\t/tmp\t\tobserver@example.invalid/work\twatch');
+  const recovered = parseLive('watchers\t0\tlive\t0\t@1\t/tmp\t\tobserver@example.invalid/work\t\twatch');
   saveOnStop(recovered);
   assert.deepEqual(savedFor('watchers').map((w) => [w.id, w.watch]), [['live', watch], ['dotted', watch]]);
   assert.equal(JSON.parse(fs.readFileSync(SAVED_FILE, 'utf8')).sessions.watchers[0].watch.host, watch.host);

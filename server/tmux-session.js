@@ -26,6 +26,8 @@
 //                                         a resume command showed up on a pane
 //   saved  { windows: [{ id, name, dir, branch, agent, remote }], order? }
 //                                         windows saved when dtmux last stopped
+//   tracking { w, status }                a tracked tab's state, summary and history
+//                                         (trackStatus in tracker.js)
 //   taken  {}                             a newer page took this session; this
 //                                         socket closes (code 4001) right after
 //   idle   { session, build, remotes }    the session does not exist but saved
@@ -39,6 +41,7 @@
 //   answer { id, values }   the reply to a prompt; values null when cancelled
 //   select-window { w, trace?: { id, verbose } }, select-pane { p }, new-window, open { url }
 //   alert-seen { w }       the tab's glow was seen: clear it
+//   new-tracked            a new tracked local tab: recorded from its first byte (tracker.js)
 //   new-watch { target }  watch an existing tmux session over SSH
 //   new-remote { name }    a new tab on a new VM of that remote (see remotes.js)
 //   resize-pane { p, axis, size }  drag a border; axis "x" (width) or "y" (height)
@@ -76,7 +79,8 @@ import { newTitle, REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCR
 import { pageRemotes } from './remote-config.js';
 import { WATCH_FORMAT, WATCH_OPTION, parseWatch, parseWatchInput, watchCommand, watchInputProblem, watchTarget, watchValue } from './tmux-watch.js';
 import { SPLIT_HOOK, remoteAction, actionKeys } from './remote-keys.js';
-import { listPanes, agentsByPane, panesOf, windowAgent } from './window-panes.js';
+import { TRACK_FORMAT, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
+import { listPanes, agentsByPane, panesOf, trackedOf, windowAgent } from './window-panes.js';
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
 import { hostStatus, cleanCheck, machineStatus, instrument, uninstrument } from './gh-remote.js';
 import { readConnectors, saveConnectors } from './settings.js';
@@ -102,6 +106,7 @@ const WINDOW_FORMAT = [
   `#{${ID_OPTION}}`,
   REMOTE_FORMAT,
   WATCH_FORMAT,
+  TRACK_FORMAT,
   `#{${ALERT_OPTION}}`,
   '#{window_name}',
 ].join('\t');
@@ -166,7 +171,7 @@ const MODE_NOTICES = {
 const UNWEDGE_KEYS = ['Escape', 'C-c', 'Escape', 'C-c'];
 
 // What a page sees of a saved window.
-const pageEntry = ({ id, name, dir, branch, agent, remote, watch }) => ({
+const pageEntry = ({ id, name, dir, branch, agent, remote, watch, tracked }) => ({
   id,
   name,
   dir,
@@ -174,6 +179,7 @@ const pageEntry = ({ id, name, dir, branch, agent, remote, watch }) => ({
   agent: agent ?? null,
   remote: remote ?? null,
   watch: watch ?? null,
+  tracked: tracked === true,
 });
 
 // Delete a remote tab's machine for good, the page having asked (`why`, for
@@ -328,6 +334,9 @@ function newWatch({ target, host, session }, send) {
   return null;
 }
 
+// A tracked local tab, opened the way a saved window is.
+const newTracked = (dir = os.homedir()) => ({ id: newWindowId(), name: 'tracked', autoName: true, dir, tracked: true });
+
 function watchOptions(watch) {
   return [`set-option -w ${WATCH_OPTION} ${quote(watchValue(watch))}`, 'set-option -w remain-on-exit on'];
 }
@@ -394,6 +403,10 @@ export function attachTmuxSession(ws, opts) {
             journal('session.idle.action', { session, action: 'new-watch', id: entry.id });
             start(entry);
           }
+        } else if (msg.t === 'new-tracked') {
+          const entry = newTracked();
+          journal('session.idle.action', { session, action: 'new-tracked', id: entry.id });
+          start(entry);
         } else if (msg.t === 'resume' && typeof msg.id === 'string') {
           const entry = takeSaved(session, msg.id);
           journal('session.idle.action', { session, action: 'resume', id: msg.id, found: Boolean(entry) });
@@ -450,6 +463,8 @@ function bridge(ws, opts) {
     cwd: firstPlan?.dirs[0] ?? os.homedir(),
     windowName: first && (firstRemote || firstWatch || !first.autoName) ? first.name : null,
     command: firstRemote ? remoteCommand(firstRemote) : firstWatch ? watchCommand(firstWatch) : null,
+    // Recorded from its first byte, so before tmux reads what the shell says.
+    then: firstPlan && first.tracked && !first.trackedPane ? [['set-option', '-w', ID_OPTION, first.id], ...trackArgs(first.id)] : [],
   });
   // Ahead of every other command, so the first window keeps its saved id.
   if (first) tmux.run(`set-option -w ${ID_OPTION} ${quote(first.id)}`);
@@ -541,10 +556,23 @@ function bridge(ws, opts) {
   savedEvents.on('change', onSavedChange);
   const onContainer = (status) => send({ t: 'container', status });
   containerEvents.on('change', onContainer);
+  const trackingSent = new Map(); // window uid -> the tracking message last sent
+  trackerEvents.on('change', sendTracking);
   deletionEvents.on('change', scheduleRefresh);
   loadBindings();
   refresh();
   for (const entry of reopen) openSaved(entry);
+
+  // The state and summaries of a tracked tab, when they changed.
+  function sendTracking(uid) {
+    const w = view.windows.find((x) => x.uid === uid && x.tracked);
+    const status = w && trackStatus(uid);
+    if (!status) return;
+    const msg = JSON.stringify({ t: 'tracking', w: w.id, status });
+    if (trackingSent.get(uid) === msg) return;
+    trackingSent.set(uid, msg);
+    if (ws.readyState === ws.OPEN) ws.send(msg);
+  }
 
   function loadBindings() {
     tmux.run(`list-keys -T prefix -F ${quote('#{key_string}\t#{key_command}')}`, (err, lines) => {
@@ -829,8 +857,8 @@ function bridge(ws, opts) {
       const wLines = w.lines.filter(Boolean);
       const pLines = p.lines.filter(Boolean);
       const parsedWindows = wLines.map((l) => {
-        const [id, index, active, layout, uid, remote, watchVal, alert, ...name] = l.split('\t');
-        return { id, index, active, layout, uid, remote, watchVal, alert, name };
+        const [id, index, active, layout, uid, remote, watchVal, tracked, alert, ...name] = l.split('\t');
+        return { id, index, active, layout, uid, remote, watchVal, tracked, alert, name };
       });
       const parsedPanes = pLines.map((l) => {
         const [id, window, active, width, height, history, cmd] = l.split('\t');
@@ -860,7 +888,7 @@ function bridge(ws, opts) {
       }
       invalidRefreshStreak = 0;
 
-      const windows = parsedWindows.map(({ id, index, active, layout, uid, remote, watchVal, alert, name }) => {
+      const windows = parsedWindows.map(({ id, index, active, layout, uid, remote, watchVal, tracked, alert, name }) => {
         // Every window gets a long unique id the first time we see it, so a
         // saved window can be told apart from any other after a restart.
         if (!uid) {
@@ -868,7 +896,7 @@ function bridge(ws, opts) {
           tmux.run(`set-option -w -t ${id} ${ID_OPTION} ${uid}`);
         }
         const where = parseRemote(remote); // upSince: null while the VM is being made
-        return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), alert: parseAlert(alert), name: name.join('\t') };
+        return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), tracked: tracked === '1', alert: parseAlert(alert), name: name.join('\t') };
       });
       const list = parsedPanes.map(({ id, window, active, width, height, cmd }) => ({
         id,
@@ -907,6 +935,11 @@ function bridge(ws, opts) {
         state.tabSwitch = finishSwitch('sending state');
       }
       send(state);
+      for (const w of windows) {
+        if (!w.tracked) continue;
+        if (trackStatus(w.uid)) sendTracking(w.uid);
+        else wakeTracker(); // made just now
+      }
       const live = new Set(list.map((x) => x.id));
       for (const id of panes.keys()) {
         if (!live.has(id)) {
@@ -992,6 +1025,7 @@ function bridge(ws, opts) {
     ws.off('close', detach);
     savedEvents.off('change', onSavedChange);
     containerEvents.off('change', onContainer);
+    trackerEvents.off('change', sendTracking);
     deletionEvents.off('change', scheduleRefresh);
     clearTimeout(refreshTimer);
     finishSwitch('disconnected');
@@ -1075,6 +1109,13 @@ function bridge(ws, opts) {
         }
         break;
       }
+      case 'new-tracked':
+        tmux.run('display -p "#{pane_current_path}"', (err, lines) => {
+          const entry = newTracked(err || !isDir(lines[0]) ? undefined : lines[0]);
+          journal('session.window.action', { session, action: 'new-tracked', id: entry.id });
+          openSaved(entry);
+        });
+        break;
       case 'new-remote':
         if (typeof msg.name === 'string') {
           journal('session.window.action', { session, action: 'new-remote', name: msg.name });
@@ -1214,13 +1255,13 @@ function bridge(ws, opts) {
   const closing = new Set();
   function disconnectWindow(w) {
     if (closing.has(w) || deletingWindows.has(w)) return;
-    const format = ['#{window_id}', `#{${ID_OPTION}}`, '#{automatic-rename}', '#{pane_current_path}', REMOTE_FORMAT, WATCH_FORMAT, '#{window_name}'].join('\t');
+    const format = ['#{window_id}', `#{${ID_OPTION}}`, '#{automatic-rename}', '#{pane_current_path}', REMOTE_FORMAT, WATCH_FORMAT, TRACK_FORMAT, '#{window_name}'].join('\t');
     tmux.run(`display -p -t ${w} ${quote(format)}`, async (err, lines) => {
       if (err || !lines[0]) {
         journal('session.disconnect.skip', { session, w, error: err?.message ?? 'empty-display' });
         return;
       }
-      const [id, uid, auto, dir, remoteVal, watchVal, ...name] = lines[0].split('\t');
+      const [id, uid, auto, dir, remoteVal, watchVal, tracked, ...name] = lines[0].split('\t');
       const remote = parseRemote(remoteVal);
       const watch = parseWatch(watchVal);
       if (id !== w || deletingWindows.has(w)) return;
@@ -1234,6 +1275,7 @@ function bridge(ws, opts) {
       const savedId = uid || newWindowId();
       const entry = {
         ...panesOf(win, byPane),
+        ...trackedOf(tracked === '1' && !remote && !watch, win),
         id: savedId,
         name: name.join('\t'),
         autoName: auto === '1',
@@ -1322,7 +1364,7 @@ function bridge(ws, opts) {
     // One command list, so the id is on the window before anyone lists it.
     // runList, not run: tmux answers each command of a list separately.
     tmux.runList(
-      [`new-window -P -F "#{window_id} #{pane_id}" -c ${quote(plan.dirs[0])}${name}`, `set-option -w ${ID_OPTION} ${quote(entry.id)}`],
+      [`new-window -P -F "#{window_id} #{pane_id}" -c ${quote(plan.dirs[0])}${name}`, `set-option -w ${ID_OPTION} ${quote(entry.id)}`, ...(entry.tracked && !entry.trackedPane ? trackCommands(entry.id) : [])],
       ([made]) => {
         if (made.err) {
           journal('session.open-saved.done', { session, id: entry.id, kind: 'local', name: entry.name, error: made.err.message });
@@ -1385,7 +1427,10 @@ function bridge(ws, opts) {
             send({ t: 'notice', text: `"${entry.name}" came back with ${ids.length} of its ${dirs.length} panes: ${split.err.message}`, kind: 'bad', p: first });
             return finish();
           }
-          ids.push(String(split.lines[0]).trim());
+          const pane = String(split.lines[0]).trim();
+          ids.push(pane);
+          // The recorded pane was not its window's first.
+          if (entry.tracked && entry.trackedPane === ids.length - 1) tmux.runList(trackCommands(entry.id, pane), wakeTracker);
           next();
         },
       );

@@ -11,16 +11,16 @@
 // A remote tab's window has one pane here (its panes live on the machine).
 import { execFile } from 'node:child_process';
 
-export const PANES_FORMAT = ['#{window_id}', '#{window_layout}', '#{pane_id}', '#{pane_active}', '#{pane_current_path}'].join('\t');
+export const PANES_FORMAT = ['#{window_id}', '#{window_layout}', '#{pane_id}', '#{pane_active}', '#{@dtmux_rec}', '#{pane_current_path}'].join('\t');
 
-// `list-panes -F PANES_FORMAT` output -> Map window id -> { layout, panes: [{ id, active, dir }] }.
+// `list-panes -F PANES_FORMAT` output -> Map window id -> { layout, panes: [{ id, active, rec, dir }] }.
 export function parsePanes(out) {
   const windows = new Map();
   for (const line of String(out ?? '').split('\n')) {
     if (!line) continue;
-    const [window, layout, id, active, ...dir] = line.split('\t');
+    const [window, layout, id, active, rec, ...dir] = line.split('\t');
     if (!windows.has(window)) windows.set(window, { layout, panes: [] });
-    windows.get(window).panes.push({ id, active: active === '1', dir: dir.join('\t') });
+    windows.get(window).panes.push({ id, active: active === '1', rec: Boolean(rec), dir: dir.join('\t') });
   }
   return windows;
 }
@@ -50,6 +50,16 @@ export function panesOf(win, agents = new Map()) {
     return out;
   });
   return { panes, layout: win.layout, activePane: Math.max(0, win.panes.findIndex((p) => p.active)) };
+}
+
+// What a saved entry keeps of a tracked tab (tracker.js): { tracked,
+// trackedPane }, the index of the one recorded pane; {} once that pane has
+// closed, so that another shell is never recorded in its place.
+export function trackedOf(tracked, win) {
+  if (!tracked) return {};
+  if (!win) return { tracked: true };
+  const i = win.panes.findIndex((p) => p.rec);
+  return i < 0 ? {} : { tracked: true, trackedPane: i };
 }
 
 // The agent of a window as a whole: its active pane's, else any pane's.

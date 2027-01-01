@@ -25,6 +25,8 @@ import { saveOnStop, allSaved } from './saved-windows.js';
 import { closeAgents } from './agent-close.js';
 import { LIVE_FORMAT, parseLive, writeSnapshot, readSnapshot, dropSnapshot } from './live-snapshot.js';
 import { listPanes, agentsByPane } from './window-panes.js';
+import { startTracker } from './tracker.js';
+import { createPaneWatcher } from './pane-watcher.js';
 import { recordBranches } from './git-branch.js';
 import { sweepMachines, SWEEP_MS } from './machine-sweep.js';
 import { daemonSpawn } from './locate.js';
@@ -64,7 +66,7 @@ journal('daemon.start', {
   ...memoryStats(),
 });
 
-let server, wss;
+let server, wss, tracker;
 let stopping = false;
 
 // Not top-level await: the single binary's bundle is CommonJS. The snapshot
@@ -94,6 +96,7 @@ async function listen() {
       process.exit(1);
     }
   }
+  tracker = startTracker({ createWatcher: createPaneWatcher, log });
   fs.mkdirSync(STATE_DIR, { recursive: true });
   fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port }) + '\n');
   journal('daemon.listening', { host: HOST, port, tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION });
@@ -128,13 +131,15 @@ function shutdown(signal, { restart = false, soft = false } = {}) {
   const closed = new Promise((resolve) => server.close(resolve));
   server.closeIdleConnections?.();
   for (const ws of wss.clients) ws.close(1001, restart ? 'dtmux restarting' : 'dtmux stopping');
+  // Summaries stop here; the recorders are tmux's children and go on.
+  const trackerClosed = tracker?.close();
   if (soft) {
     // tmux stays up; only this process goes. Pages' tmux clients detach
     // as their sockets close.
     handOver(() => {
       removePidFile();
       server.closeAllConnections?.();
-      closed.then(() => {
+      Promise.all([closed, trackerClosed]).then(() => {
         startAgain();
         log('stopped (soft restart: tmux left running)');
         process.exit(0);
@@ -148,7 +153,7 @@ function shutdown(signal, { restart = false, soft = false } = {}) {
     else log(`tmux server "${TMUX_SOCKET}" stopped`);
     removePidFile();
     server.closeAllConnections?.();
-    closed.then(() => {
+    Promise.all([closed, trackerClosed]).then(() => {
       if (restart) startAgain();
       log('stopped');
       process.exit(0);
