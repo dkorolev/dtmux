@@ -28,6 +28,8 @@
 //                                         windows saved when dtmux last stopped
 //   step-replay { q, cast, notes } or { q, problem }
 //                                         a step to play (step-replay.js)
+//   models { status }                     the local models and a download of them
+//                                         (modelsStatus in local-models.js)
 //   tracking { w, status }                a tracked tab's state, summary and history
 //                                         (trackStatus in tracker.js)
 //   tab-control { id, ticket, program, agent, input, model } or { id, sent }
@@ -93,6 +95,7 @@ import { VIEW_FORMAT, VIEW_SUBSCRIPTION, parseView, viewCommand } from './tab-vi
 import { TRACK_FORMAT, TRACK_OPTION, replayOf, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
 import { listPanes, agentsByPane, panesOf, trackedOf, windowAgent } from './window-panes.js';
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
+import { events as modelEvents, installModels, modelsStatus } from './local-models.js';
 import { hostStatus, cleanCheck, machineStatus, instrument, uninstrument } from './gh-remote.js';
 import { readConnectors, saveConnectors } from './settings.js';
 import { kindOf, deleteMachine, forgetMachine } from './remote-kinds.js';
@@ -573,6 +576,8 @@ function bridge(ws, opts) {
   savedEvents.on('change', onSavedChange);
   const onContainer = (status) => send({ t: 'container', status });
   containerEvents.on('change', onContainer);
+  const onModels = (status) => send({ t: 'models', status });
+  modelEvents.on('change', onModels);
   const trackingSent = new Map(); // window uid -> the tracking message last sent
   trackerEvents.on('change', sendTracking);
   deletionEvents.on('change', scheduleRefresh);
@@ -1060,6 +1065,7 @@ function bridge(ws, opts) {
     ws.off('close', detach);
     savedEvents.off('change', onSavedChange);
     containerEvents.off('change', onContainer);
+    modelEvents.off('change', onModels);
     trackerEvents.off('change', sendTracking);
     deletionEvents.off('change', scheduleRefresh);
     clearTimeout(refreshTimer);
@@ -1270,6 +1276,13 @@ function bridge(ws, opts) {
       }
       case 'container-rebuild':
         ensureImage({ rebuild: true });
+        break;
+      case 'models-get':
+        modelsStatus().then(onModels, () => {});
+        break;
+      // Only the models that dtmux names, and only when somebody asked here.
+      case 'models-install':
+        installModels().catch(() => {});
         break;
     }
   }
