@@ -82,13 +82,42 @@ async function ollama(port, path, body, signal) {
   }
 }
 
+// What dtmux itself was started with and must never come out: the values of its
+// environment that are named like a secret or look like one, and the same of
+// its own arguments. A terminal shows them as they are. A summary and a prompt
+// do not. Longest first, so that no part of one is left.
+const NAMED = /secret|token|passw|passphrase|credential|key|auth|cookie|dsn/i;
+const plainWord = (v) => /^[a-z_.-]+$/.test(v) || /^[/~.]/.test(v);
+const looksSecret = (v) => v.length >= 20 && /[a-z]/i.test(v) && /\d/.test(v) && !/[\s/]/.test(v);
+export function ownSecrets(env = process.env, argv = process.argv.slice(2)) {
+  const found = new Set();
+  const take = (name, value) => {
+    if (typeof value !== 'string' || value.length < 8) return;
+    if (looksSecret(value) || (NAMED.test(name) && !plainWord(value))) found.add(value);
+  };
+  for (const [name, value] of Object.entries(env)) take(name, value);
+  argv.forEach((arg, i) => {
+    const [, flag, value] = /^(--?[\w-]+)=(.*)$/.exec(arg) ?? [];
+    if (flag) take(flag, value);
+    else take(/^--?[\w-]+$/.test(argv[i - 1] ?? '') ? argv[i - 1] : '', arg);
+  });
+  return [...found].sort((a, b) => b.length - a.length);
+}
+let known = null;
+const mine = () => (known ??= ownSecrets());
+const PROSE = /\b((?:password|passphrase|passcode|pin|secret|token|api key)\s+(?:is|was)\s+)(?!(?:not|in|on|at|the|an?|set|unset|wrong|right|correct|incorrect|invalid|valid|expired|required|missing|empty|too|now|still|needed|stored|saved|hidden|redacted)\b)[^\s.,;]{6,}/gi;
+
 // Keep recognizable credentials out of the prompt and the one-line summary.
 // Raw recordings are private files and must remain faithful to the screen.
-export function clean(text) {
-  return stripVTControlCharacters(text)
+export function clean(text, own = mine()) {
+  let plain = stripVTControlCharacters(text);
+  for (const value of own) plain = plain.split(value).join('[redacted]');
+  return plain
     .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\b(?:Bearer +|[\w-]*(?:token|password|passwd|secret|api[_-]?key)["']? *[:=] *)[^\n]+/gi, '[redacted]')
     .replace(/\b(?:sk-|gh[opusr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{12,}/g, '[redacted]')
+    // Said in a sentence: "the staging password is …". What it is not, or where it is, stays.
+    .replace(PROSE, '$1[redacted]')
     .replace(/([a-z]+:\/\/)[^/\s]+@/gi, '$1[redacted]@')
     // What brings an agent's session back, with all of its flags.
     .replace(/\b(claude|cursor[- ]agent|agent(?:-local)?)\b(?=[^\n]*\s(?:--resume|-r)[ =]\S)[^\n]*/g, '$1 [session]')
@@ -259,7 +288,8 @@ export async function summarizeScreen({ text, command = '', hint = '', state: kn
   });
   const { state, summary } = reply ?? {};
   if (!STATES.includes(state) || typeof summary !== 'string') throw new ModelError('malformed');
-  const line = concise(summary.replace(/`{2,}/g, '`'));
+  // A model can repeat what it was told to leave out, so its answer is cleaned as well.
+  const line = concise(clean(summary).replace(/`{2,}/g, '`'));
   if (!/\p{L}{2}/u.test(line)) throw new ModelError('malformed');
   return { state, summary: line };
 }

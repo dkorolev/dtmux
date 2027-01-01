@@ -701,6 +701,12 @@ Summaries work without a model by using fixed rules. For better ones, install
 about 0.8 GB. dtmux never downloads a model itself. Everything stays on this
 computer.
 
+The terminal shows everything as it is. A summary and the text for a model do
+not. dtmux takes out common forms of passwords, tokens and keys, a password that
+is said in a sentence, and every value of its own environment and arguments that
+is named like a secret or looks like one. The answer of a model is cleaned in
+the same way before it is stored. dtmux cannot recognize every secret.
+
 When a program shows a question, or a coding agent has ended its turn, the
 summary quotes the question or the start of the answer instead of asking the
 model.
