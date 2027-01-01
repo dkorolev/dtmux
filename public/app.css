@@ -1476,6 +1476,48 @@ body {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.tab-summary .report {
+  margin: 0 0 14px;
+  line-height: 1.45;
+}
+.tab-summary .report > div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 4px 0;
+}
+.tab-summary .report dt {
+  color: #999;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.tab-summary .report dd {
+  grid-column: 2;
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.tab-summary .said {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tab-summary .said details {
+  color: #999;
+  font-size: 13px;
+}
+.tab-summary .said details summary {
+  cursor: pointer;
+}
+.tab-summary .said ul {
+  margin: 4px 0;
+  padding-left: 16px;
+}
+.tab-summary .said li {
+  display: list-item;
+  padding: 2px 0;
+  border: 0;
+}
 .tab-summary .facts,
 .tab-summary .recording,
 .tab-summary h2,
@@ -1535,6 +1577,12 @@ body {
   }
   .tab-summary li > .said {
     flex-basis: 100%;
+  }
+  .tab-summary .report > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tab-summary .report dd {
+    grid-column: 1;
   }
 }
 .tab-summary [hidden] {

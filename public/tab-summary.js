@@ -1,6 +1,8 @@
 // A tracked tab seen as a summary instead of its terminal: what state it is
 // in, what it is doing, and what it did before (see server/tracker.js).
 // Everything shown comes from a terminal or a model, so it is only ever text.
+import { groupHistory } from './tab-history.js';
+
 const STATE_WORDS = {
   starting: 'Starting',
   working: 'Working',
@@ -110,6 +112,25 @@ export function modelText(status, now = Date.now()) {
   return `Summary without the local model. ${status.error}${next}`;
 }
 
+// A coding agent's report as labelled lines: [label, [text]]. Its model and
+// quota are the agent's, not of what wrote the summary.
+export function reportLines(status) {
+  const r = status?.report;
+  if (!r) return [];
+  const now = !isStale(status);
+  return [
+    [status.state === 'working' ? 'Done so far' : 'Done', r.done],
+    [r.decisions?.length > 1 ? 'Decisions' : 'Decision', r.decisions],
+    ['Still open', r.open],
+    ['Next', r.next],
+    ['Agent', now && r.agent && [r.agent]],
+    ['Agent’s model', now && r.model && [r.model]],
+    ['Quota', now && r.quota?.map((q) => `${q.window} ${q.text}`)],
+    ['Context', now && r.context && [r.context]],
+  ].filter(([, list]) => list?.length);
+}
+export const sourceText = (model) => (!model ? '' : model === 'rules' ? 'summarized by fixed rules' : `summarized by ${model}`);
+
 const el = (tag, className, text) => {
   const e = document.createElement(tag);
   if (className) e.className = className;
@@ -161,20 +182,36 @@ function arrange(parent, wanted) {
   wanted.forEach((e, i) => parent.children[i] !== e && parent.insertBefore(e, parent.children[i] ?? null));
 }
 
-// One entry of the history.
-function historyRow({ at, state }) {
+// One thing in the history, with its other wordings folded away. `first`: when
+// it was first said, which stays while it is said again.
+const DETAIL = { done: 'Done', decisions: 'Decision', open: 'Still open' };
+function historyRow({ first, state }) {
   const li = el('li');
   const time = makeTime('At');
   const what = el('span', 'state', stateWord(state));
   what.dataset.state = state;
-  const text = el('span', 'said');
-  li.append(time.el, what, text);
+  const body = el('div', 'said');
+  const text = el('span');
+  const more = el('details');
+  const count = el('summary');
+  const others = el('ul');
+  more.append(count, others);
+  body.append(text, more);
+  li.append(time.el, what, body);
+  let shown = null;
   return {
     el: li,
-    is: (h) => h.at === at && h.state === state,
+    is: (h) => h.first === first && h.state === state,
     update(h) {
-      time.set(at);
+      time.set(h.at);
       put(text, h.summary);
+      const details = [...Object.keys(DETAIL).flatMap((k) => (h.report?.[k] ?? []).map((line) => `${DETAIL[k]}: ${line}`)), ...h.variants.map((v) => v.summary)];
+      more.hidden = h.count < 2 && !details.length;
+      put(count, h.count > 1 ? `seen ${h.count} times` : 'details');
+      const lines = more.hidden ? [] : details.length ? details : ['Always in the same words.'];
+      if (JSON.stringify(lines) === shown) return;
+      shown = JSON.stringify(lines);
+      arrange(others, lines.map((line) => el('li', '', line)));
     },
   };
 }
@@ -205,6 +242,8 @@ export function makeTabSummary({ onTerminal, onMenu }) {
   head.append(state, name, buttons);
   const summary = el('p', 'summary');
   summary.setAttribute('aria-live', 'polite');
+  const report = el('dl', 'report');
+  let reportSig = null;
   const facts = el('div', 'facts');
   const [command, cwd, source] = [el('span'), el('span'), el('span')];
   const [told, output] = ['Summary', 'Output'].map((what) => {
@@ -220,7 +259,7 @@ export function makeTabSummary({ onTerminal, onMenu }) {
   const rec = el('div', 'recording');
   const recText = el('span');
   rec.append(recText);
-  card.append(clock, head, summary, facts, problem, earlier, list, rec);
+  card.append(clock, head, summary, report, facts, problem, earlier, list, rec);
   box.append(card);
 
   const set = (e, text) => {
@@ -255,12 +294,22 @@ export function makeTabSummary({ onTerminal, onMenu }) {
     set(summary, status?.summary || (s === 'unavailable' ? 'No summary is available. The recording goes on.' : 'No summary yet.'));
     set(command, status?.command);
     set(cwd, status?.cwd);
-    set(source, !status?.model ? '' : `summarized by ${status.model === 'rules' ? 'fixed rules' : status.model}`);
+    set(source, sourceText(status?.model));
     told.set(status?.updatedAt);
     output.set(status?.lastOutputAt);
     set(problem, [linkText(status), status?.historyError && `Summaries are not being saved: ${status.historyError}`, modelText(status)].filter(Boolean).join('\n'));
-    const past = [...(status?.history ?? [])].reverse();
-    if (past[0]?.summary === status?.summary) past.shift(); // the one above
+    const lines = reportLines(status);
+    if (JSON.stringify(lines) !== reportSig) {
+      reportSig = JSON.stringify(lines);
+      arrange(report, lines.map(([label, said]) => {
+        const row = el('div');
+        row.append(el('dt', '', label), ...said.map((text) => el('dd', '', text)));
+        return row;
+      }));
+    }
+    report.hidden = !lines.length;
+    // What says the same again is one row, and what is shown above is not listed.
+    const past = groupHistory(status?.history ?? [], status);
     // A row stays the same element for as long as it is listed, so what is new
     // takes neither the focus nor a selection from it.
     const left = new Set(rows);

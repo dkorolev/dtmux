@@ -97,7 +97,7 @@ test('the newest entry is first, is only text, and takes no focus from an older 
   const v = view(t);
   const old = [entry(300, 'First.'), entry(200, 'Second.', 'idle')];
   v.update('tab', status(old));
-  const said = () => v.list.children.map((li) => li.children[2].textContent);
+  const said = () => v.list.children.map((li) => li.children[2].children[0].textContent);
   assert.deepEqual(said(), ['Second.', 'First.']);
   const rows = [...v.list.children];
   rows[1].children[0].focus();
@@ -106,8 +106,22 @@ test('the newest entry is first, is only text, and takes no focus from an older 
   assert.deepEqual(v.list.children.slice(1), rows);
   assert.equal(document.activeElement, rows[1].children[0]);
   // What is shown above is not repeated.
-  v.update('tab', status(old, { summary: 'Second.' }));
+  v.update('tab', status(old, { state: 'idle', summary: 'Second.' }));
   assert.deepEqual(said(), ['First.']);
+  // What says the same again is one row, which says how often, and is the same row still.
+  const [first] = v.list.children;
+  v.update('tab', status([...old.slice(0, 1), entry(250, 'Other.'), entry(150, 'First.')]));
+  assert.deepEqual(said(), ['First.', 'Other.']);
+  assert.equal(v.list.children[0], first);
+  const [details, hidden] = v.list.children.map((li) => li.children[2].children[1]);
+  assert.deepEqual([details.hidden, details.children[0].textContent, hidden.hidden], [false, 'seen 2 times', true]);
+  // An agent's report is listed above, and with the row of its summary.
+  const report = { agent: 'Codex', model: 'gpt-9 demo', done: ['I added the parser.'], decisions: ['I kept CSV because of Excel.'] };
+  v.update('tab', status([{ ...entry(400, 'Parsing.'), report }], { report }));
+  assert.deepEqual(v.one('report').children.map((row) => row.children.map((c) => c.textContent)), [['Done so far', 'I added the parser.'], ['Decision', 'I kept CSV because of Excel.'], ['Agent', 'Codex'], ['Agent’s model', 'gpt-9 demo']]);
+  assert.deepEqual(v.list.children[0].children[2].children[1].children[1].children.map((c) => c.textContent), ['Done: I added the parser.', 'Decision: I kept CSV because of Excel.']);
+  v.update('tab', status([]));
+  assert.equal(v.one('report').hidden, true);
   v.update('tab', status([]));
   assert.equal(v.list.hidden, true);
 });

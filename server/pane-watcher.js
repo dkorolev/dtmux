@@ -4,13 +4,14 @@
 import { stripVTControlCharacters } from 'node:util';
 import { AlertScanner } from './pane-alerts.js';
 import { agentOf } from './pane-info.js';
+import { agentMeta, chooseEvidence, compose, evidenceOf, isCrowded, isStatusLine, pickByRules, splitPanel, withMeta, workOf } from './agent-report.js';
 import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
 
 const SHELL = /^-?(?:ba|da|fi|k|c|tc|z)?sh$/i;
 const PROMPT = /[$%#❯➜»λ]$/;
 const INTERRUPT = /(?:^|[•·(│])\s*esc to interrupt|(?:ctrl[-+]c|⌃c) to (?:stop|cancel)/i;
 const BUSY = /^(?:[•⏺✻✶✳⠁-⣿]\s*)?(?:working|thinking|running|compiling|building|installing|downloading|uploading)\b/i;
-const CHROME = /% (?:left|ctx|context)|context \d+% used|shift\+tab to cycle|\? for shortcuts|← for agents|^⏵⏵|ctrl\+v to paste$|^(?:checking for updates\S*\s*)?(?:[✘✗×⚠]\s*)?auto-?update\b.*(?:\bclaude doctor\b|failed$)|^checking for updates\S*$/i;
+const CHROME = /shift\+tab to cycle|\? for shortcuts|← for agents|^⏵⏵|ctrl\+v to paste$|^(?:checking for updates\S*\s*)?(?:[✘✗×⚠]\s*)?auto-?update\b.*(?:\bclaude doctor\b|failed$)|^checking for updates\S*$/i;
 const COMPOSER = /^[›❯](?:$| (?!\d+[.)]))/;
 const WELCOME = /^(?:>_ OpenAI Codex \(v[\d.]+\)|[▀-▟ ]+ Claude Code v[\d.]+)$/;
 const DECORATION = /^(?:[\u2800-\u28ff ]+$|[▀-▟]|[✉○] .*\/\w+|Local ⌃\w \w cycle$)/;
@@ -60,7 +61,7 @@ function screenLines(text, agent) {
   let running = false;
   const output = lines.slice(end + 1)
     .filter((line) => {
-      if (CHROME.test(line)) {
+      if (CHROME.test(line) || isStatusLine(line)) {
         running ||= INTERRUPT.test(line);
         return false;
       }
@@ -79,7 +80,7 @@ function screenLines(text, agent) {
   // A request with nothing under it yet, and another prompt below.
   const asked = composer && start >= 0 && !output.slice(start + 1).some((line) => /^[•⏺■∷✻⎿]|^esc to interrupt/.test(line));
   const turn = resumed ? output.slice(start) : output;
-  return { lines: turn.slice(-32), asked, composer, answer: latestAnswer(turn) };
+  return { lines: turn.slice(-32), asked, composer, answer: latestAnswer(turn), units: asked ? [] : evidenceOf(turn) };
 }
 
 // What an agent said last, without the tools it ran before.
@@ -177,9 +178,10 @@ function observe(tab, frame) {
   // tmux can see the new foreground program a frame before it paints.
   // The screen still ends in its launch command and belongs to the shell.
   if (agent && !tab.pane.dead && AGENT_LAUNCH.test(frame.text.slice(-1024).trimEnd())) {
-    return { command, text: '', rules: { state: 'starting', summary: agent + ' is starting.' }, version: tab.version, needsModel: false };
+    return { command, text: '', rules: { state: 'starting', summary: agent + ' is starting.' }, version: tab.version, needsModel: false, report: { agent, ...agentMeta(frame.text) } };
   }
-  const { lines, asked, composer, answer = [] } = screenLines(frame.text, agent);
+  const { lines, asked, composer, answer = [], units = [] } = screenLines(agent ? splitPanel(frame.text).rest : frame.text, agent);
+  const meta = agent && !tab.pane.dead ? { agent, ...agentMeta(frame.text) } : null;
   const shell = SHELL.test(command);
   const program = /^[a-z][a-z0-9.+-]{0,25}$/i.test(command) ? command : 'The program';
   const name = agent || (shell ? 'The command' : program);
@@ -226,8 +228,14 @@ function observe(tab, frame) {
   if (atPrompt) fallback = { state: 'idle', summary: over ? 'Last command: ' + over : 'The shell is ready.' };
   else if (REPL.test(lines.at(-1))) fallback = { state: 'idle', summary: name + ' is ready.' };
   const { quoted, ...rules } = proof ?? fallback;
-  const needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out';
-  return { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel };
+  let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out';
+  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel };
+  if (!meta || rules.state === 'logged-out') return sample;
+  // An agent's own words say more than that it works, and stay as they are.
+  sample.units = units;
+  if (rules.state === 'working' && !quoted && units.length && !PROGRESS.test(rules.summary)) rules.summary = concise(units.at(-1));
+  if (units.length) needsModel = (quoted || units.length > 1) && (isCrowded(units) || (!quoted && rules.state === 'working'));
+  return Object.assign(sample, { needsModel, quoted, meta, report: { ...meta, ...compose(pickByRules(units), rules.summary) } });
 }
 
 // Even schema-constrained models can invent a percentage or a date from a counter or
@@ -364,7 +372,7 @@ export function choosePast(moments, max = MAX_PAST) {
     if (m.dead) sample.needsModel = false;
     else if (!sample.text && sample.rules.state !== 'idle') continue;
     const { state } = sample.rules;
-    const entry = { seq: m.seq, at: m.at, sample, state: state === 'starting' ? 'working' : state, summary: wording(sample) };
+    const entry = { seq: m.seq, at: m.at, report: sample.report, sample, state: state === 'starting' ? 'working' : state, summary: wording(sample) };
     if (m.dead && m.text) {
       const last = wording({ ...observe({ version: 0, pane: { command: m.command } }, m), needsModel: true });
       entry.summary = concise(`The shell exited. ${last}`);
@@ -372,7 +380,7 @@ export function choosePast(moments, max = MAX_PAST) {
     const before = seen.at(-1);
     // The same thing going on: its latest look says the most.
     const same = before && before.state === entry.state && before.sample.command === sample.command &&
-      (before.summary === entry.summary || (entry.state === 'working' && progress(before.sample.text, sample.text)));
+      ((before.summary === entry.summary && JSON.stringify(workOf(before.report)) === JSON.stringify(workOf(entry.report))) || (entry.state === 'working' && progress(before.sample.text, sample.text)));
     if (same) seen.pop();
     seen.push(entry);
   }
@@ -396,6 +404,16 @@ export function choosePast(moments, max = MAX_PAST) {
     entry.summary = concise((typed ? `Ran ${concise(typed, 60)}. ` : '') + entry.anchor.quote);
   });
   return seen;
+}
+
+// Is there anything new to say? A status line, a timer or a spinner is not.
+const matter = (sample) => (sample.units?.length ? JSON.stringify([sample.rules.summary, sample.units]) : sample.text);
+
+// The agent's report, its lines chosen by the model.
+async function reportOf(sample, options) {
+  const { now, picked } = await chooseEvidence({ units: sample.units, state: sample.rules.state }, options);
+  const said = !sample.quoted && now && sample.rules.state === 'working' && !PROGRESS.test(sample.rules.summary) && !now.endsWith('?') ? concise(now) : sample.rules.summary;
+  return { state: sample.rules.state, summary: said, report: { ...sample.meta, ...compose(picked, said) } };
 }
 
 async function recoverMarkers(tab) {
@@ -435,7 +453,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
   function publish(tab, update, about = tab.sample) {
     if (tab.cancel.signal.aborted) return;
     const last = tab.last;
-    if (last && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt) return;
+    if (last && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt && JSON.stringify(last.report) === JSON.stringify(update.report)) return;
     // Which frame it is about, for a pane that says so with each.
     const source = update.source ?? about?.source;
     tab.last = source ? { ...update, source } : update;
@@ -443,9 +461,9 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
   }
 
   function publishRules(tab) {
-    const { rules, needsModel } = tab.sample;
-    if (!needsModel || !tab.failure) return publish(tab, { ...rules, model: 'rules' });
-    publish(tab, { ...rules, model: 'rules', error: modelProblem(tab.failure, model, port), retryAt: Number.isFinite(tab.inferAt) ? tab.inferAt : undefined });
+    const { rules, needsModel, report } = tab.sample;
+    if (!needsModel || !tab.failure) return publish(tab, { ...rules, report, model: 'rules' });
+    publish(tab, { ...rules, report, model: 'rules', error: modelProblem(tab.failure, model, port), retryAt: Number.isFinite(tab.inferAt) ? tab.inferAt : undefined });
   }
 
   async function capture(tab) {
@@ -462,10 +480,15 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       const sample = { ...observe(tab, frame), source: frame.source };
       const prev = tab.sample;
       const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;
-      if (same && prev.text === sample.text) return;
+      if (same && matter(prev) === matter(sample)) {
+        // Only its status line can have changed: that needs no summary.
+        Object.assign(prev, { meta: sample.meta, report: sample.report });
+        if (tab.last && sample.meta) publish(tab, { ...tab.last, report: withMeta(tab.last.report, sample.meta) });
+        return;
+      }
       tab.sample = sample;
       if (isBadAnswer(tab.failure) && prev?.text !== sample.text) tab.inferAt = Math.min(tab.inferAt, tab.triedAt + FRESH_MS);
-      if (!same || !sample.needsModel || tab.last?.model === 'rules' || (sample.certain && tab.last.state !== sample.rules.state)) publishRules(tab);
+      if (!same || !sample.needsModel || tab.last?.model === 'rules' || (sample.units?.length && PROGRESS.test(sample.rules.summary)) || (sample.certain && tab.last.state !== sample.rules.state)) publishRules(tab);
       if (model !== 'off' && sample.needsModel) queued.add(tab);
       else queued.delete(tab);
     } catch {
@@ -490,9 +513,12 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
     tab.triedAt = now();
     tab.inferAt = tab.triedAt + 6000;
     try {
+      const attempt = isBadAnswer(tab.failure) ? tab.failures : 0;
       const frame = { command, text };
       if (certain) Object.assign(frame, { hint: rules.summary, state: rules.state });
-      const result = await summarizeScreen(frame, { model, port, signal: tab.cancel.signal, attempt: isBadAnswer(tab.failure) ? tab.failures : 0 });
+      const result = sample.units?.length
+        ? await reportOf(sample, { model, port, signal: tab.cancel.signal })
+        : await summarizeScreen(frame, { model, port, signal: tab.cancel.signal, attempt });
       if (tab.failure) journal('watcher.model.recovered', { after: tab.failure, failures: tab.failures });
       tab.failure = undefined;
       tab.failures = 0;
@@ -501,8 +527,12 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       const usable = current() && (sample === tab.sample || (rules.state === 'working' && result.state === 'working'));
       // What is still in the foreground runs, however quiet: a server, say. Only
       // a prompt of its own, as in a REPL, makes it idle.
-      if (!certain && !sample.atPrompt && ['idle', 'working'].includes(result.state)) result.state = REPL.test(text.split('\n').at(-1)) ? 'idle' : 'working';
-      if (usable && consistent(sample, result)) publish(tab, { ...result, model }, sample);
+      const quotes = Boolean(sample.units?.length);
+      if (!quotes && !certain && !sample.atPrompt && ['idle', 'working'].includes(result.state)) result.state = REPL.test(text.split('\n').at(-1)) ? 'idle' : 'working';
+      // Lines of a turn that is over are not about the one that runs.
+      if (quotes && usable && sample !== tab.sample && !sample.units.some((s) => tab.sample.units?.includes(s))) return;
+      if (quotes && usable && PROGRESS.test(tab.sample.rules.summary)) result.summary = tab.sample.rules.summary;
+      if (usable && (quotes || consistent(sample, result))) publish(tab, { ...result, report: result.report ? withMeta(result.report, tab.sample.meta) : tab.sample.report, model }, sample);
       else if (usable) publishRules(tab);
       else if (tab.last?.error) publish(tab, { ...tab.last, error: undefined, retryAt: undefined });
     } catch (err) {
@@ -561,6 +591,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       const { focus, anchor } = job.entry;
       const frame = { command: sample.command, text: focus?.join('\n') || sample.text };
       if (sample.certain) Object.assign(frame, { hint: sample.rules.summary, state: sample.rules.state });
+      if (sample.units?.length) return job.resolve({ ...(await reportOf(sample, { model, port, signal: job.signal })), model });
       const result = await summarizeScreen(frame, { model, port, signal: job.signal, attempt: job.tries });
       if (!sample.certain && ['idle', 'working'].includes(result.state)) result.state = sample.rules.state;
       job.resolve(consistent(sample, result) && keepsAnchor(result.summary, anchor, sample.text) ? { ...result, model } : null);
@@ -597,7 +628,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
         else if (said) failures = 0;
       }
       if (signal.aborted || closed) return;
-      onEntry({ seq: entry.seq, at: entry.at, state: said?.state ?? entry.state, summary: said?.summary ?? entry.summary, model: said ? model : 'rules' });
+      onEntry({ seq: entry.seq, at: entry.at, state: said?.state ?? entry.state, summary: said?.summary ?? entry.summary, report: said?.report ?? entry.report, model: said ? model : 'rules' });
     }
   }
 

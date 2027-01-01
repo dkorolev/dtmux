@@ -29,7 +29,7 @@ const SYSTEM = [
 //   timeout    took too long
 //   truncated  the answer was cut off    malformed  it was not what was asked for
 // Never carries any of the prompt or the answer.
-class ModelError extends Error {
+export class ModelError extends Error {
   constructor(code, detail = {}) {
     super(`Local model: ${code}`);
     Object.assign(this, { code, detail });
@@ -172,7 +172,8 @@ async function inventory(tag, port, autoStart, signal) {
   throw new ModelError('offline');
 }
 
-async function request({ system, content, format, numPredict, sampling = { temperature: 0 }, model, port, signal }) {
+// One answer of the local model, as the JSON that `format` describes.
+export async function requestLocal({ system, content, format, numPredict = 96, sampling = { temperature: 0 }, model = DEFAULT_MODEL, port, signal }) {
   const autoStart = port === undefined && process.env.DTMUX_OLLAMA_PORT === undefined;
   port = Number(port ?? process.env.DTMUX_OLLAMA_PORT ?? 11434);
   const tag = modelTag(model);
@@ -210,7 +211,7 @@ async function request({ system, content, format, numPredict, sampling = { tempe
   }
 }
 
-// One line that ends where a sentence or a word does.
+// One line that ends where a sentence, else a clause, else a word does.
 export function concise(text, max = MAX_SUMMARY) {
   const line = clean(text.slice(0, 1024)).replace(/\s+/g, ' ').trim();
   if (line.length < max) return line;
@@ -218,7 +219,12 @@ export function concise(text, max = MAX_SUMMARY) {
   const end = Math.max(...['. ', '! ', '? '].map((mark) => cut.lastIndexOf(mark)));
   if (end > max / 4) return cut.slice(0, end + 1);
   if (line.length === max && /[.!?]$/.test(line)) return line;
-  return cut.slice(0, max - 1).replace(/\s+\S*$/, '') + '…';
+  const room = cut.slice(0, max - 1);
+  const clause = Math.max(...['; ', ' — ', ' – ', ', and ', ', but ', ', so ', ', while ', ', which ', ', because '].map((mark) => room.lastIndexOf(mark)));
+  if (clause > max / 3) return room.slice(0, clause) + '…';
+  const item = room.lastIndexOf(', ');
+  if (item > max / 2) return room.slice(0, item) + '…';
+  return room.replace(/\s+\S*$/, '').replace(/(?:[\s,]+(?:and|or|the|an?|of|to|with|for|in|on|by))+$/i, '') + '…';
 }
 
 // `attempt`: how many unusable answers came before. A repeat asks for less,
@@ -244,7 +250,7 @@ export async function summarizeScreen({ text, command = '', hint = '', state: kn
     required: ['summary', 'state'],
     additionalProperties: false,
   };
-  const reply = await request({
+  const reply = await requestLocal({
     system, content, format, model, port, signal,
     // Room for the longest line in any script, and then the state.
     numPredict: again ? 256 : 224,

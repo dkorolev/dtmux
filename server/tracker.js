@@ -24,6 +24,8 @@ import { SummaryLog, readTail } from './summary-store.js';
 import { TMUX_BIN, TMUX_SOCKET, tmuxArgs, quote } from './tmux-control.js';
 import { recorderExec } from './locate.js';
 import { CastTail, readRecent, listCasts } from './cast-reader.js';
+import { cleanReport, workOf } from './agent-report.js';
+import { clip, isRepeat } from '../public/tab-history.js';
 import { REC_PATTERN, REC_ERROR_OPTION } from './cast-recorder.js';
 import { AlertScanner } from './pane-alerts.js';
 import { ID_OPTION } from './saved-windows.js';
@@ -52,6 +54,7 @@ const WAKE_TICKS = 5; // looks after a wake, should the tab not be listed yet
 const MAX_FRESH = 200; // moments seen live and not settled yet
 const MAX_WAITING = 5000; // moments of one recording waiting to be told
 const MAX_BATCHES = 32; // recordings with such
+const RECENT = 8; // summaries a new one is compared with
 const SETTLE_MS = 10_000; // by then a live screen was looked at and summed up
 const NOTED_MS = 3000; // a moment is noted at most so long after it was seen live
 const HISTORY = 50; // summaries kept in memory and sent to the page
@@ -213,7 +216,7 @@ export function addToHistory(history, entry) {
   const refines = last && !last.moment && !entry.moment && last.model === 'rules' && last.state === entry.state && entry.at - last.at < REFINE_MS;
   const kept = refines ? history.slice(0, -1) : history;
   const before = kept.at(-1);
-  if (before && before.state === entry.state && before.summary === entry.summary) return kept;
+  if (before && before.state === entry.state && before.summary === entry.summary && JSON.stringify(before.report) === JSON.stringify(entry.report)) return kept;
   return [...kept, entry].slice(-HISTORY);
 }
 
@@ -226,10 +229,15 @@ const hashOf = (...what) => createHash('sha256').update(JSON.stringify(what)).di
 const screenOf = (rec, { command, text }) => hashOf(rec, command, text);
 // And what it was told from, to know it again once the prompt is back.
 const sourceOf = (rec, { text }) => hashOf(rec, sourceText(text));
+// A stored summary as the page gets it.
+function forPage({ at, state, summary, model, moment, rec, report }) {
+  const work = workOf(cleanReport(report));
+  return { at, state, summary: clip(summary), model, ...(rec ? { rec } : {}), ...(moment ? { moment } : {}), ...(work ? { report: work } : {}) };
+}
 
 // The page's history of one tab, oldest first. All of it is in the store.
 export const readHistory = (uid) => readTail(RECORDINGS_DIR, uid, 1000)
-  .map(({ at, state, summary, model, moment }) => ({ at, state, summary: summary.slice(0, 240), model, ...(moment ? { moment } : {}) }))
+  .map(forPage)
   .reduce(addToHistory, []);
 
 // Delete recordings of shells that are gone: older than KEEP_ENDED_MS, then
@@ -299,8 +307,8 @@ let running = null;
 export function trackStatus(uid) {
   const t = tabs.get(uid);
   if (!t) return null;
-  const { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine } = t;
-  return { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine };
+  const { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report } = t;
+  return { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report };
 }
 
 // A page made or saw a tracked tab: look at tmux now.
@@ -312,7 +320,8 @@ function newTab(uid, store) {
   const past = history.findLast((e) => !isGap(e));
   const last = STATES.includes(past?.state) && past.state !== 'ended' ? past : null;
   // `stored`: the last summary written, other than of a gap.
-  return { uid, stored: readTail(RECORDINGS_DIR, uid, 50).findLast((e) => !isGap(e)), historyError: store?.errorOf(uid) ?? null, state: last?.state ?? 'starting', summary: last?.summary ?? '', updatedAt: last?.at ?? null, model: last?.model ?? null, error: null, retryAt: null, history, recording: false, recordingStarting: true, recordingError: null, dir: null, command: '', cwd: '', lastOutputAt: null, link: null, machine: null, sig: '' };
+  const tail = readTail(RECORDINGS_DIR, uid, 50);
+  return { uid, stored: tail.findLast((e) => !isGap(e)), historyError: store?.errorOf(uid) ?? null, state: last?.state ?? 'starting', summary: last?.summary ?? '', updatedAt: last?.at ?? null, model: last?.model ?? null, error: null, retryAt: null, history, recording: false, recordingStarting: true, recordingError: null, dir: null, command: '', cwd: '', lastOutputAt: null, link: null, machine: null, report: last?.report ?? null, recent: tail.slice(-RECENT), sig: '' };
 }
 
 const short = (s, n) => String(s ?? '').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ').trim().slice(0, n);
@@ -340,7 +349,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
   };
   const changed = (t) => {
     const latest = t.history.at(-1);
-    const sig = JSON.stringify([t.history.length, latest?.at, latest?.summary, t.state, t.summary, t.updatedAt, t.model, t.error, t.retryAt, t.recording, t.recordingStarting, t.recordingError, t.historyError, t.dir, t.command, t.cwd, Math.floor((t.lastOutputAt ?? 0) / 5000), t.machine, t.link && { ...t.link, at: Math.floor((t.link.at ?? 0) / 5000) }]);
+    const sig = JSON.stringify([t.history.length, latest?.at, latest?.summary, t.report, t.state, t.summary, t.updatedAt, t.model, t.error, t.retryAt, t.recording, t.recordingStarting, t.recordingError, t.historyError, t.dir, t.command, t.cwd, Math.floor((t.lastOutputAt ?? 0) / 5000), t.machine, t.link && { ...t.link, at: Math.floor((t.link.at ?? 0) / 5000) }]);
     if (sig === t.sig) return;
     t.sig = sig;
     trackerEvents.emit('change', t.uid);
@@ -372,10 +381,14 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
       endBefore(t, entry.rec);
       if (entry.state === 'ended') endsOf(t).add(entry.rec);
     }
-    if (!entry.summary || ['state', 'summary', 'model', 'rec'].every((k) => entry[k] === t.stored?.[k])) return;
+    const work = (e) => JSON.stringify(workOf(e?.report));
+    if (!entry.summary || (['state', 'summary', 'model', 'rec'].every((k) => entry[k] === t.stored?.[k]) && work(entry) === work(t.stored))) return;
+    // An agent's screen can go back and forth between two wordings of a thing.
+    if (entry.report && isRepeat(t.recent, entry)) return;
+    t.recent = [...t.recent, entry].slice(-RECENT);
     t.stored = entry;
     store.append(t.uid, entry);
-    t.history = addToHistory(t.history, { at: entry.at, state: entry.state, summary: entry.summary.slice(0, 240), model: entry.model, ...(entry.moment ? { moment: entry.moment } : {}) });
+    t.history = addToHistory(t.history, forPage(entry));
   }
 
   function onUpdate(key, update) {
@@ -383,16 +396,19 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     if (!t || closed || !STATES.includes(update?.state)) return;
     const whole = short(update.summary, 4000);
     if (remotes.has(t.uid) && !remotes.get(t.uid).live) return; // of a screen that is out of sight
-    const summary = whole.slice(0, 240);
+    const summary = clip(whole);
+    const report = cleanReport(update.report);
     const at = Number.isFinite(update.updatedAt) ? update.updatedAt : Date.now();
     const model = update.model ? short(update.model, 60) : null;
-    const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1], ...(update.source ? { source: update.source } : {}) };
+    const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1], ...(report ? { report } : {}), ...(update.source ? { source: update.source } : {}) };
     // What came before is told first, although it is known later.
     const r = remotes.get(t.uid);
     const told = Boolean(r && !r.catching && isTold(r, entry));
     if (r?.catching) r.held = [...r.held, entry].slice(-20);
     else if (!told) keep(t, entry);
-    Object.assign(t, told ? current(r.told) : { state: update.state, summary, updatedAt: at, model }, { error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
+    // Only what the status line shows may have changed: the summary is as old.
+    const same = t.state === update.state && t.summary === summary && t.model === model && JSON.stringify(workOf(t.report)) === JSON.stringify(workOf(report));
+    Object.assign(t, told ? current(r.told) : { state: update.state, summary, report, updatedAt: same ? (t.updatedAt ?? at) : at, model }, { error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
     changed(t);
   }
 
@@ -403,7 +419,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
   const shows = (r, m) => r.rec === m.rec && r.screen === m.screen && !(r.frame?.output > m.seen);
   const isTold = (r, entry) => Boolean(r.told && shows(r, r.told) && entry.state === r.told.state);
   // It says more than a look at the same screen without it, so it stays.
-  const current = ({ state, summary, at, model }) => ({ state, summary: summary.slice(0, 240), updatedAt: at, model });
+  const current = ({ state, summary, at, model, report }) => ({ state, summary: clip(summary), report: report ?? null, updatedAt: at, model });
 
   // A tracked remote tab. `catching`: summaries of what happened before this
   // connection still to be written; until then, those of now are `held`.
@@ -536,7 +552,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     const put = (e) => {
       const t = tab();
       // In the order it happened, also where clocks disagree.
-      const entry = { at: Math.max(e.at, t?.stored?.at ?? 0), state: e.state, summary: short(e.summary, 4000), model: e.model, rec, ...(e.seq ? { moment: e.seq } : {}), ...(end && e.seq === end.seq ? { screen: screenOf(rec, end), seen: end.seen } : {}) };
+      const entry = { at: Math.max(e.at, t?.stored?.at ?? 0), state: e.state, summary: short(e.summary, 4000), model: e.model, rec, ...(cleanReport(e.report) ? { report: cleanReport(e.report) } : {}), ...(e.seq ? { moment: e.seq } : {}), ...(end && e.seq === end.seq ? { screen: screenOf(rec, end), seen: end.seen } : {}) };
       if (entry.screen) last = entry;
       if (t) keep(t, entry);
       if (t) changed(t);
@@ -611,7 +627,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     // Another machine took its place, or it has another address now.
     if (r && (r.host !== p.remote.host || (p.remote.address && r.address !== p.remote.address))) {
       dropRemote(uid);
-      Object.assign(t, { state: 'starting', summary: '', dir: null, link: null });
+      Object.assign(t, { state: 'starting', summary: '', report: null, dir: null, link: null });
       r = null;
     }
     t.link ??= { state: 'connecting', at: null, error: null, retryAt: null };
@@ -727,7 +743,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     for (const uid of shown) {
       if (seen.has(uid)) continue;
       if (!tabs.has(uid)) tabs.set(uid, newTab(uid, store));
-      Object.assign(tabs.get(uid), { recording: false, recordingStarting: false, recordingError: null, state: 'ended', summary: 'The shell exited.', error: null, retryAt: null });
+      Object.assign(tabs.get(uid), { recording: false, recordingStarting: false, recordingError: null, state: 'ended', summary: 'The shell exited.', report: null, error: null, retryAt: null });
     }
     for (const uid of [...tabs.keys()]) if (!shown.has(uid)) tabs.delete(uid);
     // First thing once a tab is there; not started for nobody.
