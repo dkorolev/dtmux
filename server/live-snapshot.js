@@ -65,6 +65,7 @@ export function parseLive(out, agents = new Map(), windows = new Map()) {
         remote: where,
         watch,
         name: name.join('\t'),
+        ...(where && tracked === '1' ? { tracked: true } : {}),
         ...(where || watch ? {} : { ...panesOf(windows.get(windowId), agents), ...trackedOf(tracked === '1', windows.get(windowId)) }),
       };
     });

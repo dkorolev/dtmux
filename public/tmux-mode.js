@@ -10,7 +10,7 @@
 import { createTerminal, leaveQueriesToTmux, base64ToBytes, socketUrl, DEFAULT_TEXT_SIZE, TEXT_SIZE_MIN, TEXT_SIZE_MAX, textSize, saveTextSize } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
 import { makePanels } from './panels.js';
-import { flipsSummary, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
+import { flipsSummary, isStale, linkText, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
 import { tabSwitchDebug } from './tab-switch-debug.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
 
@@ -751,7 +751,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     const status = w && tracking.get(w.uid);
     const view = w && summaries.get(w.id);
     if (!view || document.visibilityState !== 'visible') return;
-    if (summaryTicks % 5 && !status?.retryAt) view.tick();
+    if (summaryTicks % 5 && !status?.retryAt && !status?.link?.retryAt) view.tick();
     else view.update(w.name, status);
   }, 0);
 
@@ -1158,7 +1158,8 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (w.tracked) {
       const status = tracking.get(w.uid);
       lines.push('', `Tracked · ${recordingText(status)}`);
-      if (status) lines.push(`${stateWord(status.state)}${status.summary ? `: ${status.summary}` : ''}`);
+      if (isStale(status)) lines.push(linkText(status));
+      if (status) lines.push(`${isStale(status) ? 'Before that: ' : ''}${stateWord(status.state)}${status.summary ? `: ${status.summary}` : ''}`);
       const other = showsSummary(w) ? 'terminal' : 'summary';
       lines.push('', w.active ? `Drag to reorder · click for the ${other} · right-click for more` : `Drag to reorder · right-click for the ${other} and more`);
     } else lines.push('', 'Drag to reorder · right-click for more');
@@ -1174,6 +1175,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         'Tap to join it again: its shells kept running there,',
         `unless it has been deleted since (${remoteOf(w).lifetime}).`,
         '',
+        ...(w.tracked ? ['Tracked: its recording goes on there, and is caught up with.', ''] : []),
         'Drag to reorder · right-click for more',
       ].join('\n');
     const lines = [w.name, `${w.dir}${w.branch ? `  ·  ${w.branch}` : ''}`];
@@ -1928,12 +1930,17 @@ export function startTmuxMode({ container, toolbar, params }) {
         ['New window', 'A new tmux window on this machine', newLocalWindow],
         ['New tracked tab', 'A new local tab that is recorded from the start and summed up as it runs; its right-click menu shows the summary', () => send({ t: 'new-tracked' })],
         ['Watch remote tmux…', 'Connect over SSH to an existing tmux session in read-only mode', newWatch, WATCH_COLOR],
-        ...(idle ? [] : remotes).map((x) => [
+        ...(idle ? [] : remotes).flatMap((x) => [[
           x.asks ? `New ${x.label}…` : `New ${x.label} ${x.noun}${x.paid ? '…' : ''}`,
           `A new tab on a new ${x.label} ${x.noun}${x.plan ? ` (${x.plan})` : ''}, ${x.lifetime}`,
           () => newRemote(x.name),
           x.color,
-        ]),
+        ], ...(x.trackable ? [[
+          `New tracked ${x.label} ${x.noun}${x.paid ? '…' : ''}`,
+          `The same, recorded on the ${x.noun} itself and summed up here: it goes on while this computer is asleep or offline, and catches up later`,
+          () => newRemote(x.name, true),
+          x.color,
+        ]] : [])]),
       ],
       r.left,
       r.bottom + 4,
@@ -2017,15 +2024,15 @@ export function startTmuxMode({ container, toolbar, params }) {
       if (problem) input.select();
     });
   }
-  function newRemote(name) {
+  function newRemote(name, tracked = false) {
     const r = remotes.find((x) => x.name === name);
     if (!r) return;
     const ok =
       !r.paid ||
       confirm(
-        `Make a new ${r.label} ${r.noun}?\n\n${r.plan ? `Plan ${r.plan}; it` : 'It'} costs money while it exists and is ${r.lifetime}.\nMaking it takes a few minutes; the new tab shows how it goes.`,
+        `Make a new ${tracked ? 'tracked ' : ''}${r.label} ${r.noun}?\n\n${r.plan ? `Plan ${r.plan}; it` : 'It'} costs money while it exists and is ${r.lifetime}.\nMaking it takes a few minutes; the new tab shows how it goes.${tracked ? `\n\nWhat its terminal prints is recorded on the ${r.noun} and copied to this computer.` : ''}`,
       );
-    if (ok) send({ t: 'new-remote', name });
+    if (ok) send({ t: 'new-remote', name, ...(tracked ? { tracked } : {}) });
     focusActive();
   }
   // The remote a tab's window is on, as configured (or a stand-in).
