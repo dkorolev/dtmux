@@ -267,6 +267,15 @@ function consistent(sample, result) {
   return true;
 }
 
+// The end of a screen, without the prompt that comes back under it: the same just
+// before a command is over and after, also when that scrolled the screen a little.
+export function sourceText(text) {
+  const lines = text.split('\n').map((line) => line.trimEnd()).filter(Boolean);
+  const last = lines.at(-1);
+  if (last && PROMPT.test(last) && lines.slice(0, -1).some((line) => line.startsWith(last + ' '))) lines.pop();
+  return lines.slice(-12).join('\n');
+}
+
 // What a moment shows, in words that can stand alone without a model: the
 // command and its last line rather than "The shell is ready."
 const TYPED = /^(?:.{0,100}?[$%#❯➜»λ]|>>>) (\S.*)$/;
@@ -423,12 +432,14 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
   const past = []; // { entry, signal, resolve, tries, at }: moments to be worded
   let pastLast = false; // took the last turn with the model
 
-  function publish(tab, update) {
+  function publish(tab, update, about = tab.sample) {
     if (tab.cancel.signal.aborted) return;
     const last = tab.last;
     if (last && last.state === update.state && last.summary === update.summary && last.model === update.model && last.error === update.error && last.retryAt === update.retryAt) return;
-    tab.last = update;
-    onUpdate(tab.pane.key, { ...update, updatedAt: now() });
+    // Which frame it is about, for a pane that says so with each.
+    const source = update.source ?? about?.source;
+    tab.last = source ? { ...update, source } : update;
+    onUpdate(tab.pane.key, { ...tab.last, updatedAt: now() });
   }
 
   function publishRules(tab) {
@@ -448,7 +459,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       const version = tab.version;
       const frame = tab.pane.dead ? { text: '' } : await tab.pane.capture({ lines: 20 });
       if (tab.cancel.signal.aborted || version !== tab.version) return;
-      const sample = observe(tab, frame);
+      const sample = { ...observe(tab, frame), source: frame.source };
       const prev = tab.sample;
       const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;
       if (same && prev.text === sample.text) return;
@@ -463,7 +474,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       tab.version++;
       dirty.add(tab);
       tab.captureAt = now() + 2000;
-      publish(tab, { state: 'unavailable', summary: 'Waiting for the terminal screen.', model: 'rules' });
+      publish(tab, { state: 'unavailable', summary: 'Waiting for the terminal screen.', model: 'rules' }, null);
     } finally {
       tab.capturing = false;
       captures--;
@@ -491,7 +502,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       // What is still in the foreground runs, however quiet: a server, say. Only
       // a prompt of its own, as in a REPL, makes it idle.
       if (!certain && !sample.atPrompt && ['idle', 'working'].includes(result.state)) result.state = REPL.test(text.split('\n').at(-1)) ? 'idle' : 'working';
-      if (usable && consistent(sample, result)) publish(tab, { ...result, model });
+      if (usable && consistent(sample, result)) publish(tab, { ...result, model }, sample);
       else if (usable) publishRules(tab);
       else if (tab.last?.error) publish(tab, { ...tab.last, error: undefined, retryAt: undefined });
     } catch (err) {

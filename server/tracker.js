@@ -32,6 +32,7 @@ import { canTrack } from './remote-config.js';
 import { LINK_OPTION, STAGES, STAGE_OPTION, lifecycle, linkValue, makeLinkWriter } from './readiness.js';
 import { RemoteFollow } from './remote-follow.js';
 import { REMOTE_REC } from './remote-recording.js';
+import { sourceText } from './pane-watcher.js';
 import { journal, errorInfo } from './debug-journal.js';
 
 export const TRACK_OPTION = '@dtmux_tracked';
@@ -221,7 +222,10 @@ const GAP = 'Part of the recording was lost before it could be copied from the m
 const isGap = (e) => e.state === 'unavailable' && e.summary === GAP;
 
 // Which screen of a recording a summary is of, without keeping what it shows.
-const screenOf = (rec, { command, text }) => createHash('sha256').update(JSON.stringify([rec, command, text])).digest('hex').slice(0, 32);
+const hashOf = (...what) => createHash('sha256').update(JSON.stringify(what)).digest('hex').slice(0, 32);
+const screenOf = (rec, { command, text }) => hashOf(rec, command, text);
+// And what it was told from, to know it again once the prompt is back.
+const sourceOf = (rec, { text }) => hashOf(rec, sourceText(text));
 
 // The page's history of one tab, oldest first. All of it is in the store.
 export const readHistory = (uid) => readTail(RECORDINGS_DIR, uid, 1000)
@@ -382,7 +386,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     const summary = whole.slice(0, 240);
     const at = Number.isFinite(update.updatedAt) ? update.updatedAt : Date.now();
     const model = update.model ? short(update.model, 60) : null;
-    const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1] };
+    const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1], ...(update.source ? { source: update.source } : {}) };
     // What came before is told first, although it is known later.
     const r = remotes.get(t.uid);
     const told = Boolean(r && !r.catching && isTold(r, entry));
@@ -539,11 +543,13 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     };
     // Seen live and written, but the connection or dtmux went before that was
     // settled, so these moments come again. A moment is noted a little after
-    // its screen came to rest. What is newer than the summary is new work.
+    // its screen came to rest. What is newer than the summary is new work, and so
+    // is what the same words were not told from. Work that goes on is one thing.
     await store.flush();
     if (!tab()) return null;
     const live = readTail(RECORDINGS_DIR, uid, 1000).filter((e) => e.rec === rec && !e.moment && !isGap(e));
-    const skip = (entry) => live.some((e) => e.at >= entry.at - NOTED_MS && e.state === entry.state && [entry.summary, entry.sample.rules.summary].includes(e.summary));
+    const sources = new Map(moments.map((m) => [m.seq, sourceOf(rec, m)]));
+    const skip = (entry) => live.some((e) => e.at >= entry.at - NOTED_MS && e.state === entry.state && (e.state === 'working' || e.source === sources.get(entry.seq)) && [entry.summary, entry.sample.rules.summary].includes(e.summary));
     const before = tab().stored;
     if (lost) put({ at: moments[0]?.at ?? Date.now(), state: 'unavailable', summary: GAP, model: 'rules' });
     // What was so before the gap and still is, is not news after it.
@@ -631,7 +637,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
       recordingDir: dir,
       async capture() {
         if (!r.live || typeof r.frame.text !== 'string') throw new Error('No screen yet');
-        return { ...r.frame };
+        return { ...r.frame, source: sourceOf(rec, r.frame) };
       },
       readRecent: (opts) => readRecent(dir, opts),
     };

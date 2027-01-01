@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
-import { MAX_PAST, choosePast, createPaneWatcher } from '../server/pane-watcher.js';
+import { MAX_PAST, choosePast, createPaneWatcher, sourceText } from '../server/pane-watcher.js';
 import { concise, summarizeScreen } from '../server/watcher-ollama.js';
 
 const pane = (key, command, text) => ({
@@ -599,6 +599,30 @@ test('distinct outcomes of one command stay, the same progress is one, and all i
   assert.ok(few.some((e) => e.state === 'error'), 'a failure is not dropped for progress');
   assert.equal(few.at(-1).seq, 300);
   assert.deepEqual(few.map((e) => e.seq), few.map((e) => e.seq).sort((a, b) => a - b));
+});
+
+test('a screen is known again once its prompt is back, and another result on it is not', () => {
+  const failed = 'vm$ make\nError: disk full';
+  for (const text of [`${failed}\nvm$`, `${failed}\nvm$ \n`]) assert.equal(sourceText(text), sourceText(failed));
+  const long = Array.from({ length: 23 }, (_, i) => (i === 15 ? 'vm$ make' : `line ${i}`)).join('\n');
+  assert.equal(sourceText(long.slice(long.indexOf('\n') + 1) + '\nvm$'), sourceText(long), 'scrolled by the prompt');
+  for (const text of ['vm$ make\nError: no such target\nvm$', `${failed}\nError: no such target`, `${failed}\nvm$ make\nError: disk full`]) assert.notEqual(sourceText(text), sourceText(failed));
+  assert.notEqual(sourceText('vm$ df\nError: disk at 99%'), sourceText('vm$ df\nError: inodes at 99%'), 'not a prompt');
+});
+
+test('an update says which frame it is about, the model’s the one that the model was given', async (t) => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { port } = await stub(t, (url, body, res) => (url === '/api/tags' ? inventory : void held.then(() => res.end(JSON.stringify(answer(working))))));
+  const { watcher, updates } = watch(t, { port, model: 'small' });
+  let frame = { command: 'npm', text: 'Building dashboard', source: 'first' };
+  const live = { ...pane('a', 'npm', ''), capture: async () => frame };
+  watcher.sync([live]);
+  await until(() => updates.length === 1);
+  frame = { command: 'npm', text: 'Building dashboard\nstill at it', source: 'second' };
+  release();
+  await until(() => updates.at(-1).model === 'small');
+  assert.deepEqual(updates.map((u) => [u.model, u.source]), [['rules', 'first'], ['small', 'first']]);
 });
 
 test('different results under the same header all stay, and a count that goes up is one', async (t) => {

@@ -81,26 +81,26 @@ test('only a machine of the tab’s own, with dtmux’s attach, can be tracked; 
   takeSaved('s', 'b');
 });
 
-test('what is still on the screen is not told again after the past, by this daemon or the next, and what is new is', { skip, timeout: 60_000 }, async () => {
-  const [uid, rec] = ['late-uid', '0-1700000000-1'];
-  const bin = path.join(root, 'late-bin');
+const screenOf = (output) => `guest$ make\n${output}\nguest$`;
+// A tab whose machine says what it is told to, to one daemon after another.
+// `fn({ daemon, moment, now, rec, skewed })`, `skewed(ms)`: then on its clock.
+async function scripted(uid, fn) {
+  const rec = '0-1700000000-1';
+  const bin = path.join(root, `bin-${uid}`);
   fs.mkdirSync(bin);
-  const began = Date.now() - 60_000;
-  const screen = (output) => `guest$ make\n${output}\nguest$`;
-  const [failed, other] = ['Error: disk full', 'Error: no such target'];
   const json = (t, more) => JSON.stringify({ t, rec, ...more });
   // Its clock seems to go wrong from one connection to the next.
   let skew = 0;
   const clock = () => Date.now() + skew;
-  const moment = (seq, output, at) => json('moment', { seq, why: 'rest', at, command: 'bash', text: screen(output) });
-  const now = (output, last) => json('now', { at: clock(), command: 'bash', text: screen(output), output: last, recording: true, gone: false });
+  const moment = (seq, output, at) => json('moment', { seq, why: 'rest', at, command: 'bash', text: screenOf(output) });
+  const now = (output, last, whole = true) => json('now', { at: clock(), command: 'bash', text: whole ? screenOf(output) : output, output: last, recording: true, gone: false });
   // What the machine says to a daemon: what it noted, and a second later the screen.
   const say = (...lines) => `cat <<'END'\n${lines.join('\n')}\nEND\n`;
   const answer = (noted, seen) => fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\n${say(JSON.stringify({ t: 'hello', v: 1, now: clock() }), json('rec', { lost: false }), ...noted, json('synced'))}sleep 1\n${say(seen, json('live'))}exec sleep 30\n`, { mode: 0o700 });
   const stored = () => fs.readFileSync(path.join(RECORDINGS_DIR, uid, 'summaries.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   const PATH = process.env.PATH;
   process.env.PATH = `${bin}:${PATH}`;
-  here('-f', '/dev/null', 'new-session', '-d', '-s', 'late', 'exec cat', ';', 'set-option', '-w', '@dtmux_id', uid, ';', 'set-option', '-w', '@dtmux_remote', 'demo/vm2', ';', 'set-option', '-w', '@dtmux_remote_addr', 'example.invalid', ';', 'set-option', '-w', '@dtmux_tracked', '1');
+  here('-f', '/dev/null', 'new-session', '-d', '-s', uid, 'exec cat', ';', 'set-option', '-w', '@dtmux_id', uid, ';', 'set-option', '-w', '@dtmux_remote', 'demo/vm2', ';', 'set-option', '-w', '@dtmux_remote_addr', 'example.invalid', ';', 'set-option', '-w', '@dtmux_tracked', '1');
   let tracker;
   // What a daemon has told once it is done, and what it shows as of now.
   const daemon = async (noted, seen) => {
@@ -114,34 +114,63 @@ test('what is still on the screen is not told again after the past, by this daem
     tracker = null;
     return { state, summary, shown: history.length, rows: stored() };
   };
+  // `ms` here, as the clock of the next connection will have it.
+  const skewed = (ms) => ms + 7000 - skew;
   try {
-    const first = await daemon([moment(1, failed, began)], now(failed, began - 2000));
-    assert.equal(first.rows.length, 1, JSON.stringify(first.rows));
-    assert.deepEqual([first.state, first.summary, first.shown], ['error', `Ran make. Last output: ${failed}`, 1]);
-    const { screen: mark, seen, ...row } = first.rows[0];
-    assert.match(mark, /^[\da-f]{32}$/);
-    assert.equal(seen, began);
-    assert.deepEqual(Object.keys(row).sort(), ['at', 'model', 'moment', 'rec', 'state', 'summary']);
-
-    for (let i = 0; i < 2; i++) assert.deepEqual(await daemon([], now(failed, began - 2000)), first, 'nor by the next ones');
-    // The same again on the screen, and it ran since.
-    const again = await daemon([], now(failed, began + 1));
-    assert.deepEqual(again.rows.map((e) => e.summary), [first.summary, 'The command reported an error.']);
-    // Something else went wrong, and was noted.
-    await new Promise((r) => setTimeout(r, 2500));
-    const noted = Date.now() + 7000 - skew;
-    const changed = await daemon([moment(2, other, noted)], now(other, noted - 1000));
-    assert.deepEqual([changed.rows.length, changed.summary], [3, `Ran make. Last output: ${other}`]);
-    assert.deepEqual(await daemon([], now(other, noted - 1000)), changed);
-    // And over, which only the screen says.
-    const over = await daemon([], now('Done.', noted + 9000));
-    assert.deepEqual([over.rows.length, over.state], [4, 'idle'], JSON.stringify(over.rows));
+    await fn({ daemon, moment, now, rec, skewed });
   } finally {
     await tracker?.close();
-    here('kill-session', '-t', 'late');
+    here('kill-session', '-t', uid);
     process.env.PATH = PATH;
   }
-});
+}
+
+test('what is still on the screen is not told again after the past, by this daemon or the next, and what is new is', { skip, timeout: 60_000 }, () => scripted('late-uid', async ({ daemon, moment, now, skewed }) => {
+  const began = Date.now() - 60_000;
+  const [failed, other] = ['Error: disk full', 'Error: no such target'];
+  const first = await daemon([moment(1, failed, began)], now(failed, began - 2000));
+  assert.equal(first.rows.length, 1, JSON.stringify(first.rows));
+  assert.deepEqual([first.state, first.summary, first.shown], ['error', `Ran make. Last output: ${failed}`, 1]);
+  const { screen: mark, seen, ...row } = first.rows[0];
+  assert.match(mark, /^[\da-f]{32}$/);
+  assert.equal(seen, began);
+  assert.deepEqual(Object.keys(row).sort(), ['at', 'model', 'moment', 'rec', 'state', 'summary']);
+
+  for (let i = 0; i < 2; i++) assert.deepEqual(await daemon([], now(failed, began - 2000)), first, 'nor by the next ones');
+  // The same again on the screen, and it ran since.
+  const again = await daemon([], now(failed, began + 1));
+  assert.deepEqual(again.rows.map((e) => e.summary), [first.summary, 'The command reported an error.']);
+  // Something else went wrong, and was noted.
+  await new Promise((r) => setTimeout(r, 2500));
+  const noted = skewed(Date.now());
+  const changed = await daemon([moment(2, other, noted)], now(other, noted - 1000));
+  assert.deepEqual([changed.rows.length, changed.summary], [3, `Ran make. Last output: ${other}`]);
+  assert.deepEqual(await daemon([], now(other, noted - 1000)), changed);
+  // And over, which only the screen says.
+  const over = await daemon([], now('Done.', noted + 9000));
+  assert.deepEqual([over.rows.length, over.state], [4, 'idle'], JSON.stringify(over.rows));
+}));
+
+test('another failure right after one that was seen live is told, and the one that was seen is not told twice', { skip, timeout: 60_000 }, () => scripted('two-uid', async ({ daemon, moment, now, rec, skewed }) => {
+  const [failed, other] = ['Error: disk full', 'Error: no such target'];
+  // Seen live before the prompt is back. The rules have the same words for both.
+  const began = Date.now() - 1000;
+  const seen = await daemon([], now(`guest$ make\n${failed}`, skewed(began), false));
+  assert.deepEqual(seen.rows.map((e) => e.summary), ['The command reported an error.']);
+  // The machine noted that one with its prompt, and the other one 2 s later. dtmux
+  // was gone by then.
+  const { at } = seen.rows[0];
+  const own = (ms) => moment(1, failed, skewed(ms));
+  assert.deepEqual((await daemon([own(at + 500)], now(failed, skewed(began)))).rows, seen.rows, 'its own moment');
+  const both = await daemon([own(at + 500), moment(2, other, skewed(at + 2000))], now(other, skewed(at + 1000)));
+  assert.deepEqual(both.rows.map((e) => [e.moment, e.summary]), [[undefined, 'The command reported an error.'], [2, `Ran make. Last output: ${other}`]]);
+  assert.equal(both.summary, `Ran make. Last output: ${other}`);
+  assert.deepEqual(await daemon([], now(other, skewed(at + 1000))), both, 'nor by the next daemon');
+  // A hash tells them apart. What was on the screen is not kept.
+  assert.match(both.rows[0].source, /^[\da-f]{32}$/);
+  const { source, ...row } = both.rows[0];
+  assert.deepEqual(row, { at, state: 'error', summary: 'The command reported an error.', model: 'rules', rec });
+}));
 
 test('offline work on the machine is caught up with, once, in order, and before what is there now', { skip, timeout: 170_000 }, async () => {
   const uid = 'remote-uid';
