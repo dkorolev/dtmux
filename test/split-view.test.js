@@ -816,3 +816,22 @@ test('a drag that ends before the page was painted keeps where the pointer was',
     globalThis.window = real;
   }
 });
+
+test('an agent counts as left only when that was seen, and the instruction stays if not', () => {
+  const s = setup();
+  const f = s.inline();
+  const plan = { title: 'Leave Claude Code', about: '', question: '', keys: ['Type “/exit”', 'Enter'], again: false };
+  for (const [left, now, said, kept] of [
+    [false, 'Claude Code is still open.', 'Claude Code did not exit. Claude Code is still open.', 'exit the agent'],
+    [true, 'Claude Code exited, and zsh is back.', 'Claude Code exited. Claude Code exited, and zsh is back.', ''],
+  ]) {
+    f.type(f.request, 'exit the agent');
+    f.enter(f.request);
+    const { id } = s.of('preview').at(-1);
+    s.control.onMessage({ id, ticket: `L${id}`, program: 'Claude Code', agent: true, model: null, plan });
+    s.pass(1000);
+    f.button('Send keys').fire('click');
+    s.control.onMessage({ id, ran: true, left, now });
+    assert.deepEqual([f.status(), f.request.value], [said, kept]);
+  }
+});

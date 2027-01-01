@@ -2,6 +2,7 @@
 // The local model gets the user's instruction, the name of the receiving
 // program and the recent text of this one terminal, less secrets and session
 // IDs. That text is not kept, logged or sent to the page.
+import { LEAVES, composerOf, leaveAsked, leavePlan, runLeave } from './agent-leave.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
@@ -169,10 +170,13 @@ export async function draftInput({ instruction, program, agent, screen = '', pla
 // Of an error, `code` says which it is, for what the page offers then.
 const STALE = 'The tab or program changed. Check the terminal and preview again.';
 const busy = (what) => `${what} is running in this tab. Wait until it is done, or use the terminal.`;
+const AT_SHELL = /^-?(?:ba|da|k|tc|c|z|fi)?sh$/;
 const PICKER = 'A list to choose from is open in this tab.';
 const NO_KEYS = 'dtmux can press keys only in a tracked tab on this computer.';
 const ASKS_SECRET = 'This asks for a password, a key or a code. Nothing is typed there for you. Say “press Esc” or “press Ctrl+C” to leave it.';
 const EMPTY_PROMPT = 'The terminal is not at an empty shell or coding agent prompt. Finish or clear what is there first.';
+const NO_AGENT = 'No coding agent is running in this tab. The shell is there already, so there is nothing to leave.';
+const LEAVE_HERE = 'dtmux can leave a coding agent only in a tracked tab on this computer. Leave it in the terminal yourself.';
 // `#{window_active}` is 1 in here for a tab that need not be in front, see
 // `behind` below.
 const TARGET = [
@@ -213,7 +217,7 @@ function emptyComposerPrompt(line, following, cursor) {
 // Who gets the input: a shell with nothing running in it, or a coding agent.
 function recipient({ command, running, pid }) {
   const agent = running?.agent || agentOf(command);
-  if (!agent && (running || !/^-?(?:ba|da|k|tc|c|z|fi)?sh$/.test(command))) throw new ControlError(busy(agent || command), 'busy');
+  if (!agent && (running || !AT_SHELL.test(command))) throw new ControlError(busy(agent || command), 'busy');
   return { program: agent || command, agent: !!agent, pid: running?.pid || pid };
 }
 
@@ -309,7 +313,48 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
     const [win, pid, command, bracket] = frame.identity.split('|');
     if (win !== request.w || frame.identity !== `${win}|${pid}|${command}|${bracket}|1|1|0|0||`) throw new ControlError(STALE);
     const agent = info[0].running?.agent || agentOf(command);
-    return { pane, frame, command, agent, menu: readMenu(frame.rows, agent), agentPid: info[0].running?.pid ?? null };
+    return { pane, frame, command, agent, menu: readMenu(frame.rows, agent), agentPid: info[0].running?.pid ?? null, atShell: !info[0].running && AT_SHELL.test(command) };
+  }
+  // The same for an agent that is to be left, see agent-leave.js.
+  async function seeAgent(request) {
+    const seen = await inspectKeys(request);
+    const { pane, frame, agent, menu } = seen;
+    const colored = agent ? await tmux.command(`capture-pane -p -e -t ${pane}`) : [];
+    if (current !== request) throw new ControlError('It was stopped.');
+    const look = agent && glance(agent.toLowerCase().split(' ')[0], frame.rows);
+    return {
+      ...seen, ...composerOf(colored, colored.map((row) => stripVTControlCharacters(row)), Number(frame.y), (row, below, column) => Boolean(emptyComposerPrompt(row, below, column + 1))),
+      open: Boolean(menu) || asksSecret(frame) || endsInKeys(frame.rows.slice(Number(frame.y))),
+      busy: Boolean(look && ((look.state === 'working' && look.certain) || frame.rows.filter((row) => row.trim()).slice(-8).some((row) => /\besc to interrupt\b/.test(row)))),
+    };
+  }
+  // -> { seen, plan, program }, or null when it can mean another program.
+  async function planLeave(request, asked) {
+    if (!canPress(await tabOf(request))) throw new ControlError(LEAVE_HERE);
+    const seen = await seeAgent(request);
+    const { agent, command } = seen;
+    if (seen.atShell) throw new ControlError(NO_AGENT);
+    if (!agent && asked.bare) return null;
+    if (!LEAVES.includes(agent) || !seen.agentPid) throw new ControlError(`${agent ?? command} is running in this tab. dtmux knows how to leave only ${LEAVES.join(' and ')}.`);
+    if (asked.agent && asked.agent !== agent) throw new ControlError(`${agent} is running in this tab, and not ${asked.agent}.`);
+    if (asksSecret(seen.frame)) throw new ControlError(ASKS_SECRET, 'secret');
+    if (seen.open) throw new ControlError(`${agent} asks something or shows a list. Answer or close that first, for example with “press Esc”. Then ask again to leave.`, 'item');
+    if (seen.composer === 'draft') throw new ControlError(`There is text in the prompt of ${agent} that was not sent. Send or clear it first, so that it is not lost.`, 'prompt');
+    if (asked.exact && (seen.busy || seen.composer !== 'empty'))
+      throw new ControlError(`${agent} ${seen.busy ? 'is working' : 'does not show an empty prompt'}, so /exit cannot go in now. Wait until it is ready, or ask to “force quit ${agent}” to interrupt it with Ctrl+C.`, 'busy');
+    return { seen, plan: leavePlan(agent, { force: asked.force || seen.busy || seen.composer !== 'empty', busy: seen.busy }), model: null, program: agent };
+  }
+  async function leaveNow(request, reply) {
+    const { seen, plan } = request.keys;
+    const alive = (pid) => {
+      try {
+        return process.kill(pid, 0);
+      } catch (err) {
+        return err.code === 'EPERM';
+      }
+    };
+    const { left, said } = await runLeave(plan, { first: seen, see: () => seeAgent(request), keyboard: keys, alive });
+    if (current === request) reply({ ran: true, left, now: said });
   }
   // What to press for it -> { seen, plan, model } or throws, with a question
   // where the instruction leaves one.
@@ -335,6 +380,7 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
   async function pressKeys(request, reply) {
     const { seen, plan } = request.keys;
     try {
+      if (plan.kind === 'leave') return await leaveNow(request, reply);
       const live = await inspectKeys(request).catch(() => null);
       if (!live || live.pane !== seen.pane || live.agent !== seen.agent || live.agentPid !== seen.agentPid) throw new KeyStop(STALE, 'no');
       const shell = seen.frame.identity.split('|').slice(0, 2).join('|');
@@ -390,7 +436,10 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         let found = null;
         const tab = await tabOf(request);
         if (current !== request) return;
-        if (msg.keys || (keysAsked(msg.instruction)?.pressed && canPress(tab))) blocked = true;
+        const leaving = msg.keys ? undefined : leaveAsked(msg.instruction);
+        const way = leaving && (await planLeave(request, leaving));
+        if (current !== request) return;
+        if (way || msg.keys || (keysAsked(msg.instruction)?.pressed && canPress(tab))) blocked = true;
         else {
           found = await inspect(tmux, await view(), request, true, { run, recent: true, format }).catch((err) => {
             if (!['prompt', 'busy', 'session', 'item'].includes(err.code)) throw err;
@@ -401,7 +450,7 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         if (current !== request) return;
         if (blocked) {
           if (!canPress(tab)) throw new ControlError(NO_KEYS);
-          const { seen, plan, model: by, program } = await planKeys(request, msg, onAsk);
+          const { seen, plan, model: by, program } = way ?? (await planKeys(request, msg, onAsk));
           if (current !== request) return;
           request.keys = { seen, plan };
           request.ticket = randomUUID();

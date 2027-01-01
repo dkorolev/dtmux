@@ -437,6 +437,14 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         const what_ = title.startsWith('Press ') ? '' : ` ${title}.`;
         const had = root.contains(document.activeElement);
         id = plan = null;
+        // To leave an agent: only what was seen of it counts.
+        if (msg.left !== undefined) {
+          if (msg.left) request.input.value = '';
+          set('write', { kind: msg.left ? 'ok' : 'warn', title: msg.left ? `${program} exited` : `${program} did not exit`, text: msg.now, keep: true });
+          if (inline && had) request.input.focus();
+          if (msg.left) onDone?.(msg.now);
+          return true;
+        }
         // It led to where the rest can be seen. That is looked at right away,
         // and has to be approved, too.
         if (msg.again && again && ++looks < MOST_LOOKS) {
