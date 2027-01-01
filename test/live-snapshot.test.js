@@ -47,6 +47,7 @@ test('the event loop keeps running while a snapshot waits for Git', async (t) =>
   process.env.PATH = dir + path.delimiter + process.env.PATH;
   const script = (name, body) => fs.writeFileSync(file(name), '#!/bin/sh\n' + body, { mode: 0o700 });
   script('tmux', `
+[ "$1" = -u ] && shift
 case "$3" in
   display) echo 123 ;;
   list-sessions) echo work ;;

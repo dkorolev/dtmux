@@ -66,7 +66,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { TmuxControl, TMUX_BIN, quote, tmuxArgs } from './tmux-control.js';
+import { TmuxControl, TMUX_BIN, quote, readArgs, tmuxArgs } from './tmux-control.js';
 import { trackKitty, recordKittyCommand, kittyRestoreSequence, forgetPane } from './kitty-tracker.js';
 import { openExternal } from './open-external.js';
 import { parseBinding, fillTemplate } from './tmux-bindings.js';
@@ -1271,7 +1271,7 @@ function bridge(ws, opts) {
       // Programs in a remote tmux keep running after the local viewer closes.
       const agents = remote || watch ? [] : await closeAgents(session, { target: w, log: (m) => console.log(`[${session}] ${m}`) });
       const byPane = agentsByPane(agents);
-      const win = remote || watch ? null : (await listPanes(TMUX_BIN, tmuxArgs, w)).get(w);
+      const win = remote || watch ? null : (await listPanes(TMUX_BIN, readArgs, w)).get(w);
       const agent = (win && windowAgent(win, byPane)) ?? agents.find((a) => a.active) ?? agents[0];
       const where = agent?.dir || dir;
       const savedId = uid || newWindowId();
