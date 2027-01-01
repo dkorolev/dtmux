@@ -97,7 +97,7 @@ import { listPanes, agentsByPane, panesOf, trackedOf, windowAgent } from './wind
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
 import { events as modelEvents, installModels, modelsStatus } from './local-models.js';
 import { hostStatus, cleanCheck, machineStatus, instrument, uninstrument } from './gh-remote.js';
-import { readConnectors, saveConnectors } from './settings.js';
+import { readConnectors, readInstructions, saveConnectors, saveInstructions } from './settings.js';
 import { kindOf, deleteMachine, forgetMachine } from './remote-kinds.js';
 import { savePastedImage, uploadPaste, pasteDir } from './paste-image.js';
 import { AlertScanner } from './pane-alerts.js';
@@ -514,7 +514,25 @@ function bridge(ws, opts) {
   const send = (msg) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
-  const control = makeTabControl({ tmux, send, view: () => view, onModel: (msg) => send({ t: 'tab-control-model', ...msg }) });
+  // One for each tab that is given instructions, so that what goes on in one is
+  // not ended by an instruction in another.
+  const controls = new Map(); // long id of the tab -> its control
+  const controlOf = new Map(); // id of a request -> the control that has it
+  const control = {
+    handle(msg) {
+      if (msg.action === 'preview' && typeof msg.uid === 'string' && Number.isSafeInteger(msg.id)) {
+        if (!controls.has(msg.uid)) controls.set(msg.uid, makeTabControl({ tmux, send, view: () => view, onModel: (said) => send({ t: 'tab-control-model', ...said }) }));
+        controlOf.set(msg.id, controls.get(msg.uid));
+        if (controlOf.size > 200) controlOf.delete(controlOf.keys().next().value);
+      }
+      controlOf.get(msg.id)?.handle(msg);
+    },
+    close() {
+      for (const one of controls.values()) one.close();
+      controls.clear();
+      controlOf.clear();
+    },
+  };
 
   tmux.on('output', (paneId, data) => {
     if (trackKitty(paneId, data)) {
@@ -576,7 +594,7 @@ function bridge(ws, opts) {
   savedEvents.on('change', onSavedChange);
   const onContainer = (status) => send({ t: 'container', status });
   containerEvents.on('change', onContainer);
-  const onModels = (status) => send({ t: 'models', status });
+  const onModels = (status) => send({ t: 'models', status: { ...status, instructions: readInstructions() } });
   modelEvents.on('change', onModels);
   const trackingSent = new Map(); // window uid -> the tracking message last sent
   trackerEvents.on('change', sendTracking);
@@ -1281,6 +1299,12 @@ function bridge(ws, opts) {
         modelsStatus().then(onModels, () => {});
         break;
       // Only the models that dtmux names, and only when somebody asked here.
+      case 'instructions-save': {
+        const saved = saveInstructions({ command: msg.command, name: msg.name });
+        send({ t: 'instructions-saved', ...saved });
+        modelsStatus().then(onModels, () => {});
+        break;
+      }
       case 'models-install':
         installModels().catch(() => {});
         break;

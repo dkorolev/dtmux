@@ -36,7 +36,7 @@ export function modelsView(status) {
     : `${status.ollama === 'running' ? 'Ollama is running' : 'Ollama is installed, and dtmux starts it when it is needed'}. All models are here.`;
   return {
     line, bad: status.ollama === 'missing' || pull?.state === 'failed', rows, busy: downloading,
-    writer: status.writer ? `The line for an instruction is written by ${status.writer}, as “instructions” in ~/.dtmux.yaml says. It gets your instruction and the recent text of the tab.` : 'The line for an instruction is written by a local model. To use a program of your own, set “instructions” in ~/.dtmux.yaml.',
+    writer: status.writer ? `${status.writer} writes it, the program below. It gets your instruction and the recent text of the tab, with secrets taken out. Empty the first field to use the local model again.` : 'A local model writes it, on this computer. To use a program of your own, give its command here. It gets your instruction and the recent text of the tab, with secrets taken out, and prints the command to type.',
     button: status.ollama === 'missing' || !missing.length ? null : downloading ? 'Downloading…' : `Download ${missing.length === 1 ? 'it' : `all ${missing.length}`} (${gb} GB)`,
   };
 }
@@ -313,6 +313,43 @@ export function makePanels({ send, focus }) {
 
   // The local models, and a button that gets those that are missing. What it
   // says is worked out in modelsView(), for the tests.
+  // Who writes the line for an instruction. Its fields are kept while the rest
+  // is drawn anew, so that what is typed in them stays.
+  const writer = { box: null, about: null, command: null, name: null, said: null, shown: undefined };
+  function writerBox() {
+    if (!writer.box) {
+      writer.box = el('div', 'writer');
+      const field = (label, hint) => {
+        const input = el('input');
+        input.type = 'text';
+        input.spellcheck = false;
+        input.autocapitalize = 'off';
+        input.placeholder = hint;
+        input.setAttribute('aria-label', label);
+        for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) input.addEventListener(type, (e) => e.stopPropagation());
+        return input;
+      };
+      writer.command = field('The command of your own model', 'a command that reads the request and prints one line');
+      writer.name = field('What to call it', 'its name, such as “my model”');
+      writer.said = el('p', 'muted');
+      const row = el('div', 'row');
+      const save = chamferButton('', 'Save');
+      save.addEventListener('click', () => {
+        writer.said.textContent = 'Saving…';
+        send({ t: 'instructions-save', command: writer.command.value, name: writer.name.value });
+      });
+      row.append(save);
+      writer.box.append(el('h4', '', 'Who writes the line for an instruction'), (writer.about = el('p', 'muted')), writer.command, writer.name, row, writer.said);
+    }
+    const now = JSON.stringify(models?.instructions ?? null);
+    if (models && now !== writer.shown) {
+      writer.shown = now;
+      writer.command.value = models.instructions?.command ?? '';
+      writer.name.value = models.instructions?.name ?? '';
+    }
+    return writer.box;
+  }
+
   function renderModels(box) {
     box.replaceChildren();
     const v = modelsView(models);
@@ -326,7 +363,8 @@ export function makePanels({ send, focus }) {
       list.append(li);
     }
     box.append(list);
-    box.append(el('p', 'muted', v.writer));
+    box.append(writerBox());
+    writer.about.textContent = v.writer;
     if (v.button) {
       const row = el('div', 'row');
       const get = chamferButton('', v.button);
@@ -505,6 +543,9 @@ export function makePanels({ send, focus }) {
     switch (msg.t) {
       case 'gh':
         onGh(msg);
+        return true;
+      case 'instructions-saved':
+        if (writer.said) writer.said.textContent = msg.ok ? 'Saved. It is used from the next instruction on.' : `Not saved: ${(msg.problems ?? []).join(' ')}`;
         return true;
       case 'models':
         models = msg.status;

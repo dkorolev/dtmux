@@ -315,7 +315,7 @@ export async function readyPrompt(tmux, { pane, x, y, command, running }) {
 async function inspect(tmux, view, { w, uid }, checkPrompt, { run, recent, format = TARGET }) {
   const tab = view.windows.find((entry) => entry.id === w && entry.uid === uid);
   const panes = view.panes.filter((entry) => entry.window === w);
-  if (!tab?.active || tab.watch || tab.remote || tab.deleting || panes.length !== 1 ||
+  if (!tab || (!tab.active && format === TARGET) || tab.watch || tab.remote || tab.deleting || panes.length !== 1 ||
       !/^@\d+$/.test(w) || !/^%\d+$/.test(panes[0].id)) throw new ControlError(STALE);
   const pane = panes[0].id;
   const info = await new Promise((resolve, reject) => {
@@ -367,7 +367,11 @@ async function deliver({ target, format, run }, input) {
 // `onModel({ id, model })`: the terminal was looked at, and a model is asked now.
 export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = false, draft = draftInput, askLocal = requestLocal, keyboard = null, run = runHere }) {
   const model = process.env.DTMUX_CONTROL_MODEL || CONTROL_MODEL;
-  const format = behind ? TARGET.replace('#{window_active}', '1') : TARGET;
+  const BEHIND = TARGET.replace('#{window_active}', '1');
+  const format = behind ? BEHIND : TARGET;
+  // `go`: a line that was asked for with the one key is drafted and sent also
+  // when its tab is no longer in front. Keys are only pressed where they are seen.
+  const formatOf_ = (request) => (request.go ? BEHIND : format);
   const keys = keyboard ?? makeKeyboard({ run, format });
   const tabOf = async ({ w, uid }) => (await view()).windows.find((entry) => entry.id === w && entry.uid === uid);
   const canPress = (tab) => Boolean(tab?.active && tab.tracked && !tab.remote && !tab.watch && !tab.deleting);
@@ -497,7 +501,7 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         return reply({ error: 'Enter an instruction of up to 2048 characters.' });
       // Text or keys that are named exactly, by one who does not type here.
       if (!behind) msg = { ...msg, keys: undefined, text: undefined };
-      const request = { id, w: msg.w, uid: msg.uid, controller: new AbortController() };
+      const request = { id, w: msg.w, uid: msg.uid, go: msg.go === true, controller: new AbortController() };
       current = request;
       const onAsk = (by) => {
         request.asked = true;
@@ -515,7 +519,7 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         if (current !== request) return;
         if (way || msg.keys || (msg.text === undefined && keysAsked(msg.instruction)?.pressed && canPress(tab))) blocked = true;
         else {
-          found = await inspect(tmux, await view(), request, true, { run, recent: true, format }).catch((err) => {
+          found = await inspect(tmux, await view(), request, true, { run, recent: true, format: formatOf_(request) }).catch((err) => {
             if (!['prompt', 'busy', 'session', 'item'].includes(err.code)) throw err;
             if (msg.text !== undefined) throw new ControlError('The tab is not at an empty prompt, so a line of text cannot go in. Name keys, or give an instruction.');
             if (!canPress(tab)) throw ['session', 'item'].includes(err.code) ? new ControlError(`${PICKER} ${NO_KEYS}`, err.code) : err;
@@ -573,10 +577,10 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
       if (!oneLine(msg.input)) throw new ControlError('Use one line of plain text, up to 2048 characters.');
       const target = request.target;
       const check = async () => {
-        const live = await inspect(tmux, await view(), request, !pasted, { run, recent: Boolean(request.resume) && !pasted, format });
+        const live = await inspect(tmux, await view(), request, !pasted, { run, recent: Boolean(request.resume) && !pasted, format: formatOf_(request) });
         if (live.shown && resumeDraft(request.resume.instruction, live.shown).input !== request.resume.input) throw new ControlError(STALE);
         const tab = await tabOf(request);
-        if (current !== request || !tab?.active || Object.keys(live.target).some((k) => live.target[k] !== target[k])) throw new ControlError(STALE);
+        if (current !== request || !tab || (!tab.active && !request.go) || Object.keys(live.target).some((k) => live.target[k] !== target[k])) throw new ControlError(STALE);
         return { ...live, target };
       };
       await deliver(await check(), msg.input);

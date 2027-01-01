@@ -799,8 +799,10 @@ or a draft preview, and stops it when it is no longer needed.
 #### Your own model
 
 The line for an [instruction](#ask-a-model-to-draft-input) can be written by a
-program that you choose, in place of the local model. Name it in
-`~/.dtmux.yaml`.
+program that you choose, in place of the local model. A local model of this
+size gets simple commands right and is often wrong where something has to be
+worked out, so a larger model is worth it there. Give its command in
+**Settings**, under **Local models**, or name it in `~/.dtmux.yaml`.
 
 ```yaml
 instructions:
@@ -872,6 +874,11 @@ line that the shell cannot read is not offered and not sent.
 Cmd+Enter in the instruction, or Ctrl+Enter, drafts the line and sends it with
 that one key. There is no second step. While the model works, Esc or **Cancel**
 stops it and nothing is sent. The box then says which line was sent.
+
+What you sent off this way goes on when you look at another tab. The line is
+drafted and typed into the tab it was asked for, and each tab can have one of
+its own under way. Only a lost connection ends it. Keys for a list are pressed
+only while its tab is in front.
 
 The **Preview** button never sends by itself. Nor does a draft that dtmux made
 while you had an edited line of your own, or the second look of a

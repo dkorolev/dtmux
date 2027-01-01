@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { parseDocument } from 'yaml';
 import { CONFIG_PATH, parseConfig } from './config.js';
 import { fieldSpecs } from './remote-config.js';
+import { checkInstructions } from './draft-command.js';
 
 const readText = () => {
   try {
@@ -15,6 +16,35 @@ const readText = () => {
     throw e;
   }
 };
+
+// The program that writes the line for an instruction (draft-command.js), as
+// written -> { command, name }, or null.
+export function readInstructions() {
+  try {
+    const set = parseDocument(readText()).toJS()?.instructions;
+    return set && typeof set === 'object' && typeof set.command === 'string' ? { command: set.command, name: typeof set.name === 'string' ? set.name : '' } : null;
+  } catch {
+    return null;
+  }
+}
+
+// An empty command takes the setting away. -> { ok, problems }
+export function saveInstructions({ command, name } = {}) {
+  if (typeof command !== 'string' || (name !== undefined && typeof name !== 'string')) return { ok: false, problems: ['nothing to save'] };
+  const doc = parseDocument(readText());
+  if (!doc.contents) doc.contents = doc.createNode({});
+  if (!command.trim()) doc.delete('instructions');
+  else doc.set('instructions', { command: command.trim(), ...(name?.trim() ? { name: name.trim() } : {}) });
+  // Only what is saved here is checked. What else is wrong in the file was so
+  // before, and is not a reason to refuse this.
+  const wrong = command.trim() ? checkInstructions(doc.toJS().instructions) : null;
+  if (wrong || doc.errors.length) return { ok: false, problems: wrong ? [wrong].flat().map((p) => `instructions.${p}`) : doc.errors.map((e) => e.message.split('\n')[0]) };
+  const out = doc.toString({ flowCollectionPadding: false });
+  const tmp = `${CONFIG_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, out, { mode: 0o600 });
+  fs.renameSync(tmp, CONFIG_PATH);
+  return { ok: true, problems: null };
+}
 
 // { path, remotes: { name: { field: value } } as written, specs, problems }.
 export function readConnectors() {

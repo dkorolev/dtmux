@@ -8,7 +8,9 @@
 // The program prints its answer and exits. dtmux knows nothing else about it.
 import { spawn } from 'node:child_process';
 import os from 'node:os';
-import { loadConfig } from './config.js';
+import fs from 'node:fs';
+import { parseDocument } from 'yaml';
+import { CONFIG_PATH } from './config.js';
 
 const FIELDS = ['command', 'name'];
 const plain = (v, most) => typeof v === 'string' && v.trim() !== '' && v.length <= most && !/[\p{Cc}]/u.test(v);
@@ -23,12 +25,14 @@ export function checkInstructions(value) {
   return problems.length ? problems : null;
 }
 
-// -> { command, name }, or null when none is set. A file that is wrong counts as
-// none here: the daemon says what is wrong with it elsewhere.
-export function drafterNow() {
+// -> { command, name }, or null when none is set. Only this one setting is read
+// and checked, so that something wrong elsewhere in the file does not take it
+// away. One that is wrong itself counts as none.
+export function drafterNow(file = CONFIG_PATH) {
   try {
-    const set = loadConfig().instructions;
-    return set ? { command: set.command.trim(), name: set.name?.trim() || 'your own program' } : null;
+    const set = parseDocument(fs.readFileSync(file, 'utf8'), { uniqueKeys: true }).toJS()?.instructions;
+    if (set === undefined || set === null || checkInstructions(set)) return null;
+    return { command: set.command.trim(), name: set.name?.trim() || 'your own program' };
   } catch {
     return null;
   }
