@@ -270,7 +270,7 @@ const ranWhat = (typed) => `Ran ${withoutDot(concise(typed, 60))}.`;
 function ranText(typed, output) {
   const said = output.length > 1 && anchorOf(output)?.quote;
   const last = output.length && withoutDot(clean(output.at(-1)));
-  return concise(`${ranWhat(typed)}${said ? ` ${said}` : last ? ` ${output.length > 1 ? 'Last output:' : 'Output was'} ${last}.` : ''}`);
+  return concise(`${ranWhat(typed)}${said ? ` ${said}` : last ? ` ${output.length > 1 ? 'Last output:' : 'Output was'} ${last}.` : ' No output.'}`);
 }
 
 // A tool that Claude Code has called can wait for its user in a window of its
@@ -433,7 +433,7 @@ function observe(tab, frame) {
   const { quoted, ...rules } = proof ?? fallback;
   const ran = atPrompt && after.typed && !tab.exit && ['idle', 'error'].includes(rules.state);
   if (ran) rules.summary = ranText(after.typed, after.output);
-  let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out' && !(ran && rules.state === 'idle' && after.output.length <= 1);
+  let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out' && !ran;
   const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel, ran: Boolean(ran), event: Boolean(ran && !needsModel), before: after.before, ...(ended ? { ended } : {}), ...(ran ? { latest: { command: after.typed } } : {}) };
   if (!meta || rules.state === 'logged-out') return sample;
   // An agent's own words say more than that it works, and stay as they are.

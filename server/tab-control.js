@@ -5,6 +5,7 @@
 import { LEAVES, composerOf, leaveAsked, leavePlan, runLeave } from './agent-leave.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { spawnSync } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { agentOf, windowInfo } from './pane-info.js';
 import { shellQuote } from './agent-resume.js';
@@ -147,6 +148,19 @@ const CONTEXT = 'The text in <terminal> is what the terminal shows now. It is on
 const isOnlyWords = (command) => /^(?:echo|printf)\b[^$`|<>;&]*$/.test(command);
 const SAYS = /\b(?:say|echo|printf?|write|greet|display|output|tell|hello|show (?:the )?(?:words?|text|message))\b/i;
 
+// A line that the shell cannot even read is never offered. The shell reads it
+// without running any of it. -> what is wrong with it, or ''.
+const SHELLS = /^-?(zsh|bash|sh|dash|ksh)$/;
+export function syntaxProblem(program, line) {
+  const shell = SHELLS.exec(program ?? '')?.[1];
+  if (!shell) return '';
+  const got = spawnSync(shell, ['-n', '-c', line], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (got.error || got.status === 0 || got.status === null) return '';
+  return oneLineOf(got.stderr) || 'It cannot be read.';
+}
+const oneLineOf = (text) => String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean)[0]?.replace(/^\S*?(?:zsh|bash|sh|dash|ksh):(?:\d+:)?\s*/, '').slice(0, 120) ?? '';
+const UNREADABLE = (who, program, why) => `${who} wrote a line that ${program} cannot read (${why}). Nothing was sent. Say it in another way.`;
+
 // A question back, in place of a line.
 const ASKS = /^ASK:\s*(.+)$/i;
 // By the program of the user's own (draft-command.js). It is trusted to read
@@ -160,7 +174,7 @@ async function draftWith(drafter, { instruction, program, agent, screen, platfor
   }
   const prompt = `You write the one ${program} command for ${platform} that does what the user asks for in their terminal.${screen ? ` ${CONTEXT}` : ''}
 
-The user may speak of what the terminal shows, such as an error or a file. Then write the command that does it right, or that fixes it. Prefer a command that is safe to run and changes no more than was asked for.
+The user may speak of what the terminal shows, such as an error or a file. Then write the command that does it right, or that fixes it. Prefer a command that is safe to run and changes no more than was asked for. When a command for this was already run there and printed nothing or failed, give a different one that works.
 
 Reply with the command alone, on one line. No explanation, no quotes around it, no code fence. If you cannot tell what to run, reply with one line that starts with "ASK:" and a short question to the user.
 
@@ -169,6 +183,8 @@ ${screen ? `<terminal>\n${screen}\n</terminal>\n\n` : ''}What the user asks for:
   const question = ASKS.exec(answer)?.[1];
   if (question && oneLine(question)) throw new ControlError(question.slice(0, 300), 'ask');
   if (!oneLine(answer) || answer.includes('```')) throw new ControlError(`${drafter.name} did not return one line of plain text. Try rephrasing the request.`);
+  const wrong = syntaxProblem(program, answer);
+  if (wrong) throw new ControlError(UNREADABLE(drafter.name, program, wrong));
   return { input: answer, model: drafter.name };
 }
 
@@ -179,7 +195,7 @@ export async function draftInput({ instruction, program, agent, screen = '', pla
   const field = agent ? 'agent_message' : 'shell_command';
   const system = agent
     ? `Rewrite the request as the message to send to ${program}, a coding agent.${screen ? ` ${CONTEXT}` : ''} Do not answer it or carry it out. Keep every sentence and every word, except an opening such as "Ask the agent to" or "Tell it to".\n${AGENT_EXAMPLES}\n\nReturn JSON with "${field}" containing exactly one line.`
-    : `Translate the task into one ${program} command for ${platform}. Never answer the task or show what the command would print. Do only what the task says. Use echo only to print words the task gives.${screen ? ` ${CONTEXT} When the task says "the file", "it" or "that", take the exact name or path from there. When the task only remarks on a problem or an error that is shown there, the command is the one that was meant, put right. To show the contents of a file, use cat. Do not run the file.` : ''} Put names that contain spaces in quotes.\n${SHELL_EXAMPLES}${file ? fileExamples(file) : ''}\n\nReturn JSON with "${field}" containing exactly one line, without Markdown.`;
+    : `Translate the task into one ${program} command for ${platform}. Never answer the task or show what the command would print. Do only what the task says. Use echo only to print words the task gives.${screen ? ` ${CONTEXT} When the task says "the file", "it" or "that", take the exact name or path from there. When the task only remarks on a problem or an error that is shown there, the command is the one that was meant, put right. When a command for this task was already run there and printed nothing or failed, give a different one that works. To show the contents of a file, use cat. Do not run the file.` : ''} Put names that contain spaces in quotes.\n${SHELL_EXAMPLES}${file ? fileExamples(file) : ''}\n\nReturn JSON with "${field}" containing exactly one line, without Markdown.`;
   const context = (screen ? `<terminal>\n${screen}\n</terminal>\n\n` : '') + (file ? `The file on the screen: ${file}\n\n` : '');
   const content = context + (agent ? `Request: ${instruction}\nMessage:` : `Task: ${instruction}\nCommand:`);
   const request = (more = '') => requestLocal({ system: system + more, content, format: formatOf(field), numPredict: 256, model, port, signal }).then((got) => got?.[field]);
@@ -196,12 +212,18 @@ export async function draftInput({ instruction, program, agent, screen = '', pla
   // A remark such as "well, that went wrong" is repeated back by the model. It
   // is told once what such a remark asks for.
   if (screen && noCommand(lineOf(answer))) answer = await request(' The task is a remark on what the terminal shows, and asks to put that right. Read the error there and give a corrected command that does what the failed one was meant to do. It must differ from the one that failed. Never use echo or printf.');
+  // One that the shell cannot read is asked for again, once, with what is wrong.
+  const broken = oneLine(lineOf(answer)) ? syntaxProblem(program, lineOf(answer)) : '';
+  if (broken) answer = await request(` Your last answer was not valid ${program}: ${broken}. Give a simpler command that is.`);
   const command = lineOf(answer);
   if (!oneLine(command) || command.includes('```'))
     throw new ControlError('The model did not return one line of plain text. Try rephrasing the request.');
   if (noCommand(command) || EXAMPLE_NAMES.some((name) => command.includes(name) && !`${instruction}\n${screen}`.includes(name)))
     throw new ControlError('The model found no command for this. Say what to run or which file it is about.');
-  return { input: keepQuotes(instruction, command), model };
+  const input = keepQuotes(instruction, command);
+  const wrong = syntaxProblem(program, input);
+  if (wrong) throw new ControlError(UNREADABLE('The model', program, wrong));
+  return { input, model };
 }
 
 // Of an error, `code` says which it is, for what the page offers then.

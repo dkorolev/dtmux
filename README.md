@@ -481,8 +481,13 @@ stay on your screen only. dtmux keeps them out of summaries, stored files and
 what the local model is given.
 
 A command that ran at the shell prompt is summarized as what ran and how it came
-out, such as "Ran npm test. Output was 17 tests passed." A short result needs no
-model. What is still being typed at the prompt is not treated as news.
+out, such as "Ran npm test. Output was 17 tests passed." Of several lines it
+gives the last, and of a command that printed nothing it says "No output." dtmux
+reads this off the screen itself, and no model is asked about a command that
+ran. What is still being typed at the prompt is not treated as news.
+
+Point at a part of the summary to read what it is. "summarized by fixed rules"
+means that dtmux saw for itself what happened and asked no model for that line.
 
 ### Recordings
 
@@ -856,14 +861,17 @@ did not send stays with its tab until you reload the page.
 
 Right above the buttons a colored box says how it went: what was sent, or that
 nothing was sent and why. If text was pasted but not submitted, or dtmux cannot
-tell, it says so.
+tell, it says so. In a split view its room is always there, so nothing below it
+moves, and until it has something to say it tells what the keys do.
+
+A draft for a shell is read by that shell first, without running any of it. A
+line that the shell cannot read is not offered and not sent.
 
 #### One key
 
 Cmd+Enter in the instruction, or Ctrl+Enter, drafts the line and sends it with
 that one key. There is no second step. While the model works, Esc or **Cancel**
-stops it and nothing is sent. The line is shown as it goes, and the box says
-what was sent.
+stops it and nothing is sent. The box then says which line was sent.
 
 The **Preview** button never sends by itself. Nor does a draft that dtmux made
 while you had an edited line of your own, or the second look of a

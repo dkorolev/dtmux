@@ -170,7 +170,10 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     status.append(statusTitle, statusText);
     const show = el('button', '', 'Show terminal');
     const callout = el('div', 'callout');
-    callout.append(status, show);
+    // In a split tab the room of the box is always there, so that nothing below
+    // it moves when it has something to say. Until then it says what the keys do.
+    const idle = el('span', 'idle');
+    callout.append(status, idle, show);
     const consent = el('div', 'consent');
     const consentText = el('p');
     const consentRow = el('div', 'buttons');
@@ -227,6 +230,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     let asked = null; // the model that is drafting
     let stoppedAt = -Infinity;
     let straight = false; // the draft that is asked for goes out as soon as it is there
+    let unseen = false; // and has no field of its own on its way
     const choiceNow = () => (isStale(statusOf(tab)) ? null : statusOf(tab)?.choice ?? null);
     let choice = choiceNow(); // the agent shows a list, as its status says
     // Keys to press instead of a line to type, as they were approved: { title,
@@ -306,7 +310,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       root.setAttribute('aria-busy', String(drafting || sending));
       request.input.readOnly = sending;
       preview.input.readOnly = sending || drafting;
-      preview.label.hidden = !hasLine();
+      preview.label.hidden = !hasLine() || unseen;
       submit.hidden = !reviewing;
       submit.disabled = speaking() || phase !== 'review' || !ticket || (!plan && Boolean(flaw()));
       generate.hidden = reviewing;
@@ -323,12 +327,14 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       put(newer, other?.mine ? 'Use my edited line' : 'Use the new draft');
       cancel.hidden = (sending && !plan) || (inline && phase === 'write');
       put(cancel, sending ? 'Stop' : inline && !drafting ? 'Discard' : 'Cancel');
-      put(what, reviewing ? about.trim() : '');
-      more.hidden = drafting || reviewing;
+      put(what, reviewing && !unseen ? about.trim() : '');
+      more.hidden = inline || drafting || reviewing;
       put(moreShort, inShort());
       put(moreText, disclosure());
-      callout.hidden = !note;
-      callout.dataset.kind = note?.kind ?? '';
+      callout.hidden = !note && !inline;
+      callout.dataset.kind = note?.kind ?? 'idle';
+      put(idle, note ? '' : `${key} drafts the line and sends it. Preview shows it first.`);
+      callout.title = note ? '' : disclosure();
       callout.dataset.said = String(said % 2);
       status.setAttribute('aria-live', note?.kind === 'error' ? 'assertive' : 'polite');
       put(statusTitle, !note ? '' : /[.…]$/.test(note.title) ? note.title : `${note.title}.`);
@@ -346,6 +352,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     }
     function set(next, note = null) {
       phase = next;
+      if (next !== 'sending') unseen = false;
       message = note;
       said++;
       stopTicking?.();
@@ -463,9 +470,11 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         if (inline && had) request.input.focus();
       } else if (msg.sent) {
         id = original = null;
+        const gone = preview.input.value;
         request.input.value = preview.input.value = '';
         const had = root.contains(document.activeElement);
-        set('write', { kind: 'ok', title: `Sent to ${tab.name}`, text: 'Pasted, and pressed Enter.' });
+        const line = unseen ? gone : '';
+        set('write', { kind: 'ok', title: `Sent to ${tab.name}`, text: line ? `Pasted ${line.length > 120 ? `${line.slice(0, 119)}…` : line} and pressed Enter.` : 'Pasted, and pressed Enter.' });
         if (inline && had) request.input.focus();
         onDone?.(`Sent to ${tab.name}. Pasted, and pressed Enter.`);
       } else if (msg.error) {
@@ -533,8 +542,14 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
           kind: 'info', title: 'Ready to review',
           text: !mine ? 'Nothing is sent yet.' : same ? 'Your edited line was kept.' : 'Another program is there now, so this is a new draft.',
         });
-        if (here) preview.input.focus();
-        if (direct) send_(0);
+        if (direct) {
+          unseen = inline;
+          send_(0);
+          if (phase !== 'sending') {
+            unseen = false; // it did not go, so it is there to look at
+            render();
+          }
+        } else if (here) preview.input.focus();
         grow();
       }
       return true;

@@ -130,12 +130,12 @@ test('after a restart the screen alone is enough, and a text about resuming is n
 test('a command says what ran and how it came out, with nothing secret', async (t) => {
   for (const [screen, state, said] of [
     [`${P} echo 123\n123\n${P}`, 'idle', ECHO],
-    ['$ true\n$', 'idle', 'Ran true.'],
+    ['$ true\n$', 'idle', 'Ran true. No output.'],
     ['me@box:~$ grep -c x notes\n0\nme@box:~$', 'idle', 'Ran grep -c x notes. Output was 0.'],
     [`${P} npm test\nrunning\n0 failed\n14 tests passed\n${P}`, 'idle', /^Ran npm test\..*14 tests passed\.$/],
     [`${P} npm test\n2 failed, 14 passed\n${P}`, 'error', 'Ran npm test. Output was 2 failed, 14 passed.'],
     [`Error: old\nDelete it? [y/N]\n${P} echo 123\n123\n${P}`, 'idle', ECHO],
-    [`${P} export API_KEY=abc123\n${P}`, 'idle', 'Ran export [redacted].'],
+    [`${P} export API_KEY=abc123\n${P}`, 'idle', 'Ran export [redacted]. No output.'],
     [`${P}`, 'idle', 'The shell is ready.'],
   ]) {
     const { look, updates } = watch(t);
@@ -146,7 +146,7 @@ test('a command says what ran and how it came out, with nothing secret', async (
   }
 });
 
-test('a model is not asked about a short result, and cannot replace a long one with nothing', async (t) => {
+test('a model is not asked about a command that ran, however much or little it printed', async (t) => {
   const asked = [];
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -162,10 +162,16 @@ test('a model is not asked about a short result, and cannot replace a long one w
   await delay(50);
   assert.deepEqual([asked.length, updates.at(-1).summary], [0, ECHO]);
   await look('zsh', `${P} claude --resume ${ID}\n${P} ls\nalpha\nbeta\ngamma\n${P}`);
-  for (let i = 0; i < 200 && !asked.length; i++) await delay(5);
-  await delay(50);
-  assert.equal(updates.at(-1).summary, 'Ran ls. Last output: gamma.');
-  assert.doesNotMatch(asked.join(), /41c82cc4|--resume/);
+  await delay(100);
+  assert.deepEqual([asked.length, updates.at(-1).summary, updates.at(-1).model], [0, 'Ran ls. Last output: gamma.', 'rules']);
+  // Many lines, and then one that prints nothing: each is told as it was.
+  const loop = 'for i in {1..50}; do echo $i; done';
+  await look('zsh', `${P} ${loop}\n${Array.from({ length: 50 }, (_, i) => i + 1).join('\n')}\n${P}`);
+  await delay(100);
+  assert.deepEqual([asked.length, updates.at(-1).summary], [0, `Ran ${loop}. Last output: 50.`]);
+  await look('zsh', `${P} seq 1 50 | awk 'NR < 0'\n${P}`);
+  await delay(100);
+  assert.deepEqual([asked.length, updates.at(-1).summary], [0, "Ran seq 1 50 | awk 'NR < 0'. No output."]);
 });
 
 test('a catch-up tells the exit and the command after it, too', () => {

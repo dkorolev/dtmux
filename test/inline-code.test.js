@@ -60,7 +60,7 @@ test('the rules keep a dot that belongs to the command or the output', async (t)
     for (let i = 0; i < 4; i++) await setImmediate();
     return marked(updates.at(-1).summary, true);
   };
-  assert.equal(await said('$ git add .'), 'Ran ⟦git add .⟧.');
+  assert.equal(await said('$ git add .'), 'Ran ⟦git add .⟧. No output.');
   assert.equal(await said('$ go list ./...', 'all fine.'), 'Ran ⟦go list ./...⟧. Output was ⟦all fine⟧.');
   assert.equal(await said('$ find .', '/tmp/.'), 'Ran ⟦find .⟧. Output was ⟦/tmp/.⟧.');
   assert.equal(await said('$ python3 primes.py 30', '2 3 5 7 11 13 17 19 23 29'), 'Ran ⟦python3 primes.py 30⟧. Output was ⟦2 3 5 7 11 13 17 19 23 29⟧.');
