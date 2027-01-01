@@ -238,6 +238,17 @@ function promptOf(agent, { x, y, lines: [line = '', ...following] }) {
   return { cursor: `${x}|${y}`, line: prompt };
 }
 
+// Is this terminal at an empty prompt? For one that is only looked at.
+export async function readyPrompt(tmux, { pane, x, y, command, running }) {
+  try {
+    const { agent } = recipient({ command, running });
+    promptOf(agent, { x, y, lines: await tmux.command(`capture-pane -p -e -t ${pane} -S ${y} -E -`) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // A window's long id alone survives closing and reopening it. Bind a preview
 // to this live shell and the program accepting input in it as well.
 // `recent`: also what the terminal shows, see recentOf().

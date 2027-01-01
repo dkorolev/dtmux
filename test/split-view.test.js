@@ -315,6 +315,63 @@ function speech({ local = true, answer = 'available' } = {}) {
 }
 const tick = () => new Promise((r) => setImmediate(r));
 
+test('a view chosen elsewhere is taken over, and one chosen here is not undone on its way', () => {
+  const data = new Map([['old', '["a"]']]);
+  const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+  const views = makeTabViews(() => storage, 'new', 'old');
+  const tab = (uid, view, last = view, tracked = true) => ({ id: `@${uid}`, uid, tracked, view: view && { view, last } });
+  const take = (...args) => { const { changed, tell, held } = views.take(...args); return [[...changed], tell, held]; };
+  // What the page had before goes to tmux, once, and only what it had.
+  const [, [first]] = take([tab('a', null), tab('b', null)]);
+  assert.deepEqual(first, { t: 'tab-view', id: 1, w: '@a', uid: 'a', view: 'summary', last: 'summary', keep: true });
+  views.done(first);
+  assert.deepEqual(take([tab('a', null)]), [[], [], false]);
+  // A tab behind is changed like any other, and one that is not tracked is not.
+  assert.deepEqual(take([tab('a', 'summary'), tab('b', 'terminal', 'split'), tab('c', 'split'), tab('d', 'split', 'split', false)]), [['c'], [], false]);
+  assert.deepEqual([views.of('c'), views.of('d'), views.other('b')], ['split', 'terminal', 'split']);
+  assert.equal(makeTabViews(() => storage, 'new', 'old').of('c'), 'split', 'for when it is opened again');
+  // Two clicks: until tmux has the second, what it says is of before.
+  const one = views.ask({ id: '@c', uid: 'c' }, 'terminal');
+  const two = views.ask({ id: '@c', uid: 'c' }, 'summary');
+  assert.deepEqual([one.last, two.view], ['split', 'summary']);
+  views.done(one);
+  assert.deepEqual([take([tab('c', 'terminal', 'split')]), views.of('c')], [[[], [], false], 'summary']);
+  // Lost with the connection. What tmux has counts, which can be a later choice.
+  views.reconnected();
+  assert.deepEqual([take([tab('c', 'terminal', 'split')]), views.of('c')], [[['c'], [], false], 'terminal']);
+  assert.equal(views.done(two), false);
+  // With none there, what the page has is only given where there still is none.
+  views.ask({ id: '@c', uid: 'c' }, 'summary');
+  views.reconnected();
+  const [, [again]] = take([tab('c', null)]);
+  assert.deepEqual([again.view, again.keep], ['summary', true]);
+  // That was lost, too, and a terminal chose another one meanwhile.
+  views.reconnected();
+  assert.deepEqual([take([tab('c', 'split')]), views.of('c')], [[['c'], [], false], 'split']);
+  views.done(views.ask({ id: '@c', uid: 'c' }, 'summary'));
+  // Not while something is going out in it.
+  assert.deepEqual([take([tab('c', 'terminal', 'summary')], () => true), views.of('c')], [[[], [], true], 'summary']);
+  assert.deepEqual(take([tab('c', 'terminal', 'summary')])[0], ['c']);
+});
+
+test('a tab that is split from elsewhere takes over what is in the dialog, without its preview', () => {
+  const s = setup();
+  const state = s.state();
+  s.control.ask(state.windows[0], state);
+  const d = s.parts(document.body.all((e) => e.classList?.contains('composer')).at(-1));
+  d.type(d.request, 'run the tests');
+  d.enter(d.request);
+  const { id, uid } = s.of('preview').at(-1);
+  s.control.onMessage({ t: 'tab-control', id, ...DRAFT });
+  assert.equal(s.control.leave('two'), false);
+  assert.deepEqual([s.control.sending(uid), s.control.leave(uid), s.control.isOpen()], [false, true, false]);
+  assert.equal(s.of('cancel').at(-1).id, id);
+  const f = s.inline();
+  assert.deepEqual([f.request.value, f.preview.value], ['run the tests', 'make test']);
+  assert.ok(f.button('Preview again'));
+  assert.equal(s.of('send').length, 0);
+});
+
 test('a browser that refuses its storage still remembers the views while the page is open', () => {
   const denied = Object.assign(new Error('denied'), { name: 'SecurityError' });
   for (const storage of [() => { throw denied; }, () => null, () => ({ getItem() { throw denied; }, setItem() { throw denied; } })]) {

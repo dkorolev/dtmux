@@ -87,6 +87,7 @@ import { newTitle, REMOTE_OPTION, REMOTE_UP_OPTION, REMOTE_FORMAT, REMOTE_SUBSCR
 import { canTrack, pageRemotes } from './remote-config.js';
 import { WATCH_FORMAT, WATCH_OPTION, parseWatch, parseWatchInput, watchCommand, watchInputProblem, watchTarget, watchValue } from './tmux-watch.js';
 import { SPLIT_HOOK, remoteAction, actionKeys } from './remote-keys.js';
+import { VIEW_FORMAT, VIEW_SUBSCRIPTION, parseView, viewCommand } from './tab-view.js';
 import { TRACK_FORMAT, TRACK_OPTION, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
 import { listPanes, agentsByPane, panesOf, trackedOf, windowAgent } from './window-panes.js';
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
@@ -115,6 +116,7 @@ const WINDOW_FORMAT = [
   REMOTE_FORMAT,
   WATCH_FORMAT,
   TRACK_FORMAT,
+  VIEW_FORMAT,
   `#{${ALERT_OPTION}}`,
   '#{window_name}',
 ].join('\t');
@@ -522,8 +524,9 @@ function bridge(ws, opts) {
   });
   tmux.on('notify', (name, rest) => {
     if (LOGGED_NOTIFICATIONS.has(name)) journal('tmux.notify', { session, name, rest: rest.slice(0, 200) });
-    // A remote tab's helper changed its window options (see remotes.js).
-    if (STRUCTURAL.has(name) || (name === 'subscription-changed' && rest.startsWith('dtmux-remote '))) scheduleRefresh();
+    // A remote tab's helper changed its window options (see remotes.js), or a
+    // terminal the view of a tab (see tab-view.js).
+    if (STRUCTURAL.has(name) || (name === 'subscription-changed' && /^dtmux-(?:remote|view) /.test(rest))) scheduleRefresh();
     if (name === 'pane-mode-changed' && isPaneId(rest)) leaveMode(rest);
     if (name === 'message' || name === 'config-error')
       send({ t: 'notice', text: rest, kind: name === 'message' ? '' : 'bad' });
@@ -549,7 +552,7 @@ function bridge(ws, opts) {
   });
 
   tmux.run(`refresh-client -C ${cols}x${rows}`);
-  tmux.run(`refresh-client -B ${quote(REMOTE_SUBSCRIPTION)}`);
+  for (const what of [REMOTE_SUBSCRIPTION, VIEW_SUBSCRIPTION]) tmux.run(`refresh-client -B ${quote(what)}`);
   // Splitting a remote tab splits on its machine (see remote-keys.js). Its own
   // slot in the hook array, so a hook of your ~/.tmux.conf stays.
   tmux.run(`set-hook -g after-split-window[77] ${quote(SPLIT_HOOK)}`);
@@ -869,8 +872,8 @@ function bridge(ws, opts) {
       const wLines = w.lines.filter(Boolean);
       const pLines = p.lines.filter(Boolean);
       const parsedWindows = wLines.map((l) => {
-        const [id, index, active, layout, uid, remote, watchVal, tracked, alert, ...name] = l.split('\t');
-        return { id, index, active, layout, uid, remote, watchVal, tracked, alert, name };
+        const [id, index, active, layout, uid, remote, watchVal, tracked, shows, alert, ...name] = l.split('\t');
+        return { id, index, active, layout, uid, remote, watchVal, tracked, shows, alert, name };
       });
       const parsedPanes = pLines.map((l) => {
         const [id, window, active, width, height, history, cmd] = l.split('\t');
@@ -900,7 +903,7 @@ function bridge(ws, opts) {
       }
       invalidRefreshStreak = 0;
 
-      const windows = parsedWindows.map(({ id, index, active, layout, uid, remote, watchVal, tracked, alert, name }) => {
+      const windows = parsedWindows.map(({ id, index, active, layout, uid, remote, watchVal, tracked, shows, alert, name }) => {
         // Every window gets a long unique id the first time we see it, so a
         // saved window can be told apart from any other after a restart.
         if (!uid) {
@@ -908,7 +911,7 @@ function bridge(ws, opts) {
           tmux.run(`set-option -w -t ${id} ${ID_OPTION} ${uid}`);
         }
         const where = parseRemote(remote); // upSince: null while the VM is being made
-        return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), tracked: tracked === '1', alert: parseAlert(alert), name: name.join('\t') };
+        return { id, uid, index: Number(index), active: active === '1', layout, remote: where, deleting: deletingWindows.get(id) ?? false, watch: parseWatch(watchVal), tracked: tracked === '1', view: parseView(shows), alert: parseAlert(alert), name: name.join('\t') };
       });
       const list = parsedPanes.map(({ id, window, active, width, height, cmd }) => ({
         id,
@@ -1063,6 +1066,17 @@ function bridge(ws, opts) {
       case 'tab-control':
         control.handle(msg);
         break;
+      case 'tab-view': {
+        // The page goes by what tmux says again once it is told that this is done.
+        const done = () => {
+          send({ t: 'tab-view', uid: msg.uid, id: msg.id });
+          scheduleRefresh();
+        };
+        const command = view.windows.some((w) => w.id === msg.w && w.uid === msg.uid) && viewCommand(msg);
+        if (command) tmux.run(command, done);
+        else done();
+        break;
+      }
       case 'in':
         if (isPaneId(msg.p) && panes.has(msg.p) && typeof msg.d === 'string') {
           sendBytes(msg.p, Buffer.from(msg.d, msg.bin ? 'latin1' : 'utf8'));

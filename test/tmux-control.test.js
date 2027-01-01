@@ -291,6 +291,64 @@ test('one tab can have a size of its own, which the others and the next connecti
   }
 });
 
+test('the view of a tab is kept in tmux, and the page and a terminal can both change it', { skip: !hasTmux }, async () => {
+  killTestTmux();
+  const session = 'views';
+  const tmux = (...args) => execFileSync('tmux', ['-L', socketName, ...args], { encoding: 'utf8' }).trim();
+  tmux('-f', '/dev/null', 'new-session', '-d', '-s', session, 'cat', ';', 'new-window', '-t', `${session}:`, 'cat', ';', 'new-window', '-t', `${session}:`, 'cat');
+  const ids = tmux('list-windows', '-t', session, '-F', '#{window_id}').split('\n');
+  ids.forEach((w, i) => tmux('set', '-w', '-t', w, '@dtmux_id', `tab-${i}`));
+  for (const w of ids.slice(0, 2)) tmux('set', '-w', '-t', w, '@dtmux_tracked', '1');
+  const has = (w) => tmux('display', '-p', '-t', w, '#{@dtmux_view}');
+  tmux('set', '-w', '-t', ids[1], '@dtmux_view', 'split'); // with no page open
+  const { server, wss } = await startServer({ port: 0 });
+  const { port } = server.address();
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+  let state;
+  const acks = [];
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw);
+    if (msg.t === 'state') state = msg;
+    if (msg.t === 'tab-view') acks.push(msg.id);
+  });
+  const until = async (ok, what) => {
+    for (let i = 0; i < 250 && !ok(); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(ok(), what);
+  };
+  const ask = async (msg) => {
+    ws.send(JSON.stringify({ t: 'tab-view', ...msg }));
+    await until(() => acks.includes(msg.id), 'an answer');
+  };
+  try {
+    await until(() => state?.windows[1].view?.view === 'split', 'chosen before');
+    const front = state.windows.find((w) => w.active).id;
+    assert.equal(front, ids[2]);
+    // From a terminal, for a tab that is not in front.
+    tmux('set', '-w', '-t', ids[0], '@dtmux_view', 'summary');
+    await until(() => state.windows[0].view?.view === 'summary', 'told of it');
+    // From the page. The overview of before is kept for the header.
+    await ask({ id: 1, w: ids[1], uid: 'tab-1', view: 'terminal' });
+    await until(() => state.windows[1].view.view === 'terminal', 'as the page asked');
+    assert.deepEqual([state.windows[1].view, has(ids[1])], [{ view: 'terminal', last: 'split' }, 'terminal:split']);
+    // What an old page kept does not undo a choice, and another tab is no target.
+    await ask({ id: 2, w: ids[1], uid: 'tab-1', view: 'summary', last: 'summary', keep: true });
+    await ask({ id: 3, w: ids[1], uid: 'tab-0', view: 'summary' });
+    await ask({ id: 4, w: ids[2], uid: 'tab-2', view: 'summary' });
+    await ask({ id: 5, w: ids[0], uid: 'tab-0', view: 'summary" ; kill-server' });
+    assert.deepEqual(ids.map(has), ['summary', 'terminal:split', '']);
+    tmux('set', '-wu', '-t', ids[0], '@dtmux_view');
+    await ask({ id: 6, w: ids[0], uid: 'tab-0', view: 'split', last: 'split', keep: true });
+    assert.equal(has(ids[0]), 'split');
+    await until(() => state.windows[0].view?.view === 'split', 'the page of before');
+    assert.equal(state.windows.find((w) => w.active).id, front);
+    assert.equal(tmux('display', '-p', '-t', session, '#{window_id}'), front);
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    await new Promise((resolve) => server.close(resolve));
+    killTestTmux();
+  }
+});
+
 test('WebSocket session never loses tabs when keystrokes overlap tab switches', { skip: !hasTmux }, async () => {
   killTestTmux();
   const session = 'ws-tabs-stay';

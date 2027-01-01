@@ -99,8 +99,47 @@ const panesNow = () => new Promise((resolve, reject) => execFile(TMUX_BIN, ['-u'
 
 export class NotThere extends Error {}
 
-// `uid`: the tab. `list` and the rest are for tests.
-export function makeControl(uid, { tmux = plainTmux, list = panesNow, root = RECORDINGS_DIR, settle = 1200, ...options } = {}) {
+// What peek() saw, in words and as data.
+export function describe(seen, more = 'read_screen shows it.') {
+  const { menu } = seen;
+  const sessions = menu?.kind === 'session';
+  const row = menu && menu.at >= 0 ? (menu.first ?? 1) + menu.at : null;
+  const screen = seen.secret ? { kind: 'secret_field' }
+    : menu ? {
+        kind: sessions ? 'session_list' : 'list', count: menu.total, visible: menu.items.length, highlighted_row: menu.first === null ? null : row,
+        ...(sessions ? { highlighted_saved_session_age: menu.items[menu.at]?.age?.text ?? null } : {
+          highlighted: menu.at < 0 ? null : scrub(menu.items[menu.at].label).slice(0, 200), question: scrub(menu.question).slice(0, 200), options: menu.items.slice(0, 12).map((item) => scrub(item.label).slice(0, 120)) }),
+      }
+    : seen.atPrompt ? { kind: 'empty_prompt' }
+    : seen.certain || seen.state === 'working' ? { kind: 'running' } : { kind: 'unknown' };
+  const n = menu && (menu.total ?? `at least ${menu.items.length}`);
+  const about = {
+    secret_field: 'It asks for a password, a key or a code. The user has to enter that.',
+    session_list: `A list of ${n} saved sessions is open${row && menu.first !== null ? `, and row ${row} is highlighted` : ''}.`,
+    list: menu && `It asks: ${screen.question || 'to choose'} There are ${n} options${row ? `, and number ${row}, “${screen.highlighted}”, is highlighted` : ''}.`,
+    // An agent takes a message while it works or asks, too.
+    empty_prompt: { idle: 'It is ready for the next instruction.', working: 'It can take another message meanwhile.' }[seen.state] ?? '',
+    running: '',
+    unknown: `What is on the screen is not something dtmux knows. ${more}`,
+  }[screen.kind];
+  const now = seen.said ? scrub(seen.said).slice(0, 300) : '';
+  const state = seen.secret || menu ? 'waiting' : seen.state;
+  return {
+    spoken: [`${seen.program} is ${{ working: 'working', waiting: 'waiting', idle: 'idle', error: 'showing an error', 'logged-out': 'logged out', starting: 'starting' }[state] ?? 'open'}.`, menu || seen.secret ? '' : seen.result ? scrub(seen.result).slice(0, 300) : PLAIN.test(now) ? '' : now, about].filter(Boolean).join(' '),
+    program: seen.program, is_agent: Boolean(seen.agent), state, now, screen,
+  };
+}
+export function lastSummary(uid, root = RECORDINGS_DIR) {
+  const last = readTail(root, uid, 50).findLast((e) => !isGap(e) && e.summary);
+  return last ? { written_at: new Date(last.at).toISOString(), state: last.state, summary: last.summary, source: last.model } : null;
+}
+// The text of a screen, bounded and without secrets or titles of sessions.
+export const textOf = (rows, maxLines = 40) => screenFor({ lines: recentOf(withoutPickers(rows), true).lines, prompt: '' }, { maxLines, maxBytes: 12_000 });
+
+// `uid`: the tab. `exact`: a preview is for its user's own eyes, so nothing in it is
+// masked. `only`: { w, pane }, the window and terminal that were chosen, so that
+// another one that has the ID since is not used. `list` and the rest are for tests.
+export function makeControl(uid, { tmux = plainTmux, list = panesNow, root = RECORDINGS_DIR, settle = 1200, exact = false, only = null, ...options } = {}) {
   if (!TAB_ID.test(uid)) throw new Error('Not the ID of a tab');
   let rec = null;
   // The one tab, or why it cannot be used.
@@ -122,6 +161,7 @@ export function makeControl(uid, { tmux = plainTmux, list = panesNow, root = REC
     if (tab.remote || tab.watch) throw new NotThere('Only a tab on this computer can be controlled.');
     if (tab.tracked !== '1') throw new NotThere('The tab is not tracked any more.');
     if (rows.size > 1) throw new NotThere('The tab is split into several terminals. This needs a single one.');
+    if (only && (tab.w !== only.w || tab.pane !== only.pane)) throw new NotThere('Another terminal has taken the place of the one you named. Look again, and name it.');
     if (tab.dead === '1') throw new NotThere('The shell in this tab has ended.');
     rec = tab.recording.startsWith(`${uid}/`) ? tab.recording.slice(uid.length + 1) : null;
     return tab;
@@ -149,34 +189,9 @@ export function makeControl(uid, { tmux = plainTmux, list = panesNow, root = REC
   async function status() {
     const tab = await find();
     const seen = await control.peek({ w: tab.w, uid });
-    const last = readTail(root, uid, 50).findLast((e) => !isGap(e) && e.summary);
-    const { menu } = seen;
-    const sessions = menu?.kind === 'session';
-    const row = menu && menu.at >= 0 ? (menu.first ?? 1) + menu.at : null;
-    const screen = seen.secret ? { kind: 'secret_field' }
-      : menu ? {
-          kind: sessions ? 'session_list' : 'list', count: menu.total, visible: menu.items.length, highlighted_row: menu.first === null ? null : row,
-          ...(sessions ? { highlighted_saved_session_age: menu.items[menu.at]?.age?.text ?? null } : {
-            highlighted: menu.at < 0 ? null : scrub(menu.items[menu.at].label).slice(0, 200), question: scrub(menu.question).slice(0, 200), options: menu.items.slice(0, 12).map((item) => scrub(item.label).slice(0, 120)) }),
-        }
-      : seen.atPrompt ? { kind: 'empty_prompt' }
-      : seen.certain || seen.state === 'working' ? { kind: 'running' } : { kind: 'unknown' };
-    const n = menu && (menu.total ?? `at least ${menu.items.length}`);
-    const about = {
-      secret_field: 'It asks for a password, a key or a code. The user has to enter that.',
-      session_list: `A list of ${n} saved sessions is open${row && menu.first !== null ? `, and row ${row} is highlighted` : ''}.`,
-      list: menu && `It asks: ${screen.question || 'to choose'} There are ${n} options${row ? `, and number ${row}, “${screen.highlighted}”, is highlighted` : ''}.`,
-      // An agent takes a message while it works or asks, too.
-      empty_prompt: { idle: 'It is ready for the next instruction.', working: 'It can take another message meanwhile.' }[seen.state] ?? '',
-      running: '',
-      unknown: 'What is on the screen is not something dtmux knows. read_screen shows it.',
-    }[screen.kind];
-    const now = seen.said ? scrub(seen.said).slice(0, 300) : '';
-    const state = seen.secret || menu ? 'waiting' : seen.state;
+    const { spoken, ...rest } = describe(seen);
     return {
-      spoken: [`${seen.program} is ${{ working: 'working', waiting: 'waiting', idle: 'idle', error: 'showing an error', 'logged-out': 'logged out', starting: 'starting' }[state] ?? 'open'}.`, menu || seen.secret ? '' : seen.result ? scrub(seen.result).slice(0, 300) : PLAIN.test(now) ? '' : now, about].filter(Boolean).join(' '),
-      tab: { id: uid, name: scrub(tab.name) }, program: seen.program, is_agent: Boolean(seen.agent), state, now, screen,
-      last_summary: last ? { written_at: new Date(last.at).toISOString(), state: last.state, summary: last.summary, source: last.model } : null,
+      spoken, tab: { id: uid, name: scrub(tab.name) }, ...rest, last_summary: lastSummary(uid, root),
       open_preview: Boolean(open && Date.now() < open.expires), note: NOTE,
     };
   }
@@ -185,13 +200,14 @@ export function makeControl(uid, { tmux = plainTmux, list = panesNow, root = REC
     const { w } = await find();
     const { menu, program, pane, rows } = await control.peek({ w, uid });
     const all = above ? await tmux.command(`capture-pane -p -J -t ${pane} -S -${above}`) : rows;
-    const text = screenFor({ lines: recentOf(withoutPickers(all), true).lines, prompt: '' }, { maxLines, maxBytes: 12_000 });
+    const text = textOf(all, maxLines);
     const sessions = menu?.kind === 'session' ? menu.items.map((item, i) => ({ row: menu.first === null ? null : menu.first + i, age: item.age?.text ?? null, highlighted: i === menu.at })) : null;
     return { program, text, ...(sessions ? { saved_sessions: sessions, saved_sessions_total: menu.total } : {}), note: NOTE };
   }
 
   async function preview(msg) {
     open = null;
+    const mask = exact ? String : scrub;
     const id = ++sequence;
     const reply = await ask({ action: 'preview', id, ...msg });
     if (reply.code === 'ask') return { ticket: null, question: scrub(reply.error), action: null };
@@ -200,17 +216,17 @@ export function makeControl(uid, { tmux = plainTmux, list = panesNow, root = REC
     const { plan } = reply;
     // One should know that not all of it was read out.
     const typed = plan ? plan.say : reply.resume === 'session' ? [] : [reply.input];
-    const hidden = typed.some((s) => scrub(s) !== s) ? ' Part of it looks like a secret or an ID and is not shown here.' : '';
-    const text = plan ? null : scrub(reply.input);
-    const say = plan && plan.say.map(scrub).join(', ');
-    const does = plan && (plan.title.startsWith('Press ') ? `Press ${say}` : scrub(plan.title));
+    const hidden = typed.some((s) => mask(s) !== s) ? ' Part of it looks like a secret or an ID and is not shown here.' : '';
+    const text = plan ? null : mask(reply.input);
+    const say = plan && plan.say.map(mask).join(', ');
+    const does = plan && (plan.title.startsWith('Press ') ? `Press ${say}` : mask(plan.title));
     return {
       ticket: reply.ticket, expires_in_seconds: 300, question: null,
       action: plan
-        ? { type: 'press_keys', program: reply.program, does, keys: plan.keys.map(scrub), details: scrub(plan.about), ...(plan.question ? { on_screen_question: scrub(plan.question) } : {}), needs_another_preview_after: plan.again }
-        : { type: 'type_line', program: reply.program, text, then: 'Enter', ...(text !== reply.input ? { masked: true } : {}), ...(reply.exit ? { details: scrub(reply.exit) } : {}) },
+        ? { type: 'press_keys', program: reply.program, does, keys: plan.keys.map(mask), details: mask(plan.about), ...(plan.question ? { on_screen_question: mask(plan.question) } : {}), needs_another_preview_after: plan.again }
+        : { type: 'type_line', program: reply.program, text, then: 'Enter', ...(text !== reply.input ? { masked: true } : {}), ...(reply.exit ? { details: mask(reply.exit) } : {}) },
       planned_by: reply.model ?? 'this computer, without a model',
-      ask_user: (plan ? `${does} in ${reply.program}${plan.title.startsWith('Press ') ? '' : `, by pressing ${say}`}?${plan.question ? ` It asks: ${scrub(plan.question)}` : ''}` : reply.resume === 'session' ? `Resume the ${/^codex\b/.test(reply.input) ? 'Codex' : 'Claude Code'} session that just ended?`
+      ask_user: (plan ? `${does} in ${reply.program}${plan.title.startsWith('Press ') ? '' : `, by pressing ${say}`}?${plan.question ? ` It asks: ${mask(plan.question)}` : ''}` : reply.resume === 'session' ? `Resume the ${/^codex\b/.test(reply.input) ? 'Codex' : 'Claude Code'} session that just ended?`
         : `Send this ${AGENT.test(reply.program) ? 'message ' : ''}to ${reply.program}? ${text}`) + hidden,
       note: NOTE,
     };
