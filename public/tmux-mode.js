@@ -729,14 +729,6 @@ export function startTmuxMode({ container, toolbar, params }) {
           view = makeTabSummary({
             onTerminal: () => toggleSummary(w.uid),
             onMenu: (x, y) => showTabMenu(w.uid, x, y),
-            onCopy: async (text) => {
-              try {
-                await navigator.clipboard.writeText(text);
-                showNotice('Copied the recording’s folder.');
-              } catch {
-                window.prompt('Copy the recording’s folder', text);
-              }
-            },
           });
           summaries.set(w.id, view);
           winEl.append(view.el);
@@ -750,15 +742,18 @@ export function startTmuxMode({ container, toolbar, params }) {
     }
   }
   // The ages in it ("12s ago") move on by themselves, and so does the wait
-  // for the model, by the second.
+  // for the model and the clock, by the second.
   let summaryTicks = 0;
-  setInterval(() => {
+  setTimeout(function tick() {
+    setTimeout(tick, 1003 - (Date.now() % 1000)); // just after the clock's second begins
     summaryTicks++;
     const w = liveWindows.find((x) => x.id === activeWindow);
     const status = w && tracking.get(w.uid);
-    if (!w || document.visibilityState !== 'visible' || (summaryTicks % 5 && !status?.retryAt)) return;
-    summaries.get(w.id)?.update(w.name, status);
-  }, 1000);
+    const view = w && summaries.get(w.id);
+    if (!view || document.visibilityState !== 'visible') return;
+    if (summaryTicks % 5 && !status?.retryAt) view.tick();
+    else view.update(w.name, status);
+  }, 0);
 
   // Terminal <-> summary, for a tracked tab; the tab comes to the front.
   // `focus`: false leaves it where it is, on the tab for one using the keyboard.
@@ -1426,14 +1421,16 @@ export function startTmuxMode({ container, toolbar, params }) {
     const t = tabItems.get(key);
     if (!t || !haveState || t.kind === 'pending') return;
     const rename = ['Rename…', 'Give this tab a name of your own', () => renameTab(key)];
-    const copyId = ['Copy dtmux ID', t.w.uid, async () => {
+    const copyItem = (label, text, done) => [label, text, async () => {
       try {
-        await navigator.clipboard.writeText(t.w.uid);
-        showNotice('Copied the dtmux tab ID.');
+        await navigator.clipboard.writeText(text);
+        showNotice(done);
       } catch {
-        window.prompt('Copy the dtmux tab ID', t.w.uid);
+        window.prompt(label, text);
       }
     }];
+    const copyId = copyItem('Copy dtmux ID', t.w.uid, 'Copied the dtmux tab ID.');
+    const dir = t.kind === 'live' && t.w.tracked && tracking.get(t.w.uid)?.dir;
     if (t.w.deleting) return showMenu([copyId], x, y);
     const ghItem = t.w.remote
       ? [['gh…', `GitHub CLI on ${t.w.remote.host}: who it is logged in as; log it in with this computer's token, or out`, () => panels.showGh({ ...t, remoteInfo: remoteOf(t.w) })]]
@@ -1451,6 +1448,7 @@ export function startTmuxMode({ container, toolbar, params }) {
               : []),
             rename,
             copyId,
+            ...(dir ? [copyItem('Copy recording folder', dir, 'Copied the recording’s folder.')] : []),
             ...ghItem,
             null,
             [

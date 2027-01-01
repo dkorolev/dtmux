@@ -1361,15 +1361,25 @@ body {
   inset: 0;
   z-index: 10;
   overflow: auto;
-  padding: 24px 16px;
+  overflow-anchor: none; /* update() keeps the place, in every browser */
+  padding: 28px clamp(20px, 3.5vw, 64px);
+  font-size: 17px;
   box-sizing: border-box;
   background: var(--bg);
   outline: none;
 }
 .tab-summary .card {
-  max-width: 760px;
-  margin: 0 auto;
   overflow-wrap: anywhere;
+}
+.tab-summary .clock {
+  display: block;
+  margin-bottom: 10px;
+  color: #999;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tab-summary .head {
   display: flex;
@@ -1390,7 +1400,8 @@ body {
 }
 .tab-summary button {
   font: inherit;
-  padding: 5px 12px;
+  font-size: 15px;
+  padding: 6px 14px;
   color: var(--fg);
   background: transparent;
   border: 1px solid var(--bar-border);
@@ -1424,17 +1435,53 @@ body {
   color: #ff6b6b;
 }
 .tab-summary .summary {
-  margin: 20px 0 10px;
-  font-size: 18px;
+  margin: 22px 0 14px;
+  font-size: clamp(21px, 15px + 0.75vw, 26px);
   line-height: 1.45;
   white-space: pre-line;
+}
+.tab-summary .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin: 14px 0;
+}
+.tab-summary .when {
+  display: inline-grid;
+  justify-items: start;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  border-radius: 3px;
+  cursor: default;
+}
+.tab-summary .when > span {
+  grid-area: 1 / 1;
+}
+.tab-summary .when > .full,
+.tab-summary .when:is(.pinned, :focus-visible) > .ago {
+  visibility: hidden;
+}
+.tab-summary .when:is(.pinned, :focus-visible) > .full {
+  visibility: visible;
+}
+@media (hover: hover) {
+  .tab-summary .when:hover > .ago {
+    visibility: hidden;
+  }
+  .tab-summary .when:hover > .full {
+    visibility: visible;
+  }
+}
+.tab-summary .when:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .tab-summary .facts,
 .tab-summary .recording,
 .tab-summary h2,
 .tab-summary time {
   color: #999;
-  font-size: 13px;
+  font-size: 15px;
 }
 .tab-summary h2 {
   margin: 26px 0 6px;
@@ -1447,14 +1494,18 @@ body {
 }
 .tab-summary li {
   display: flex;
-  gap: 12px;
-  padding: 7px 0;
+  gap: 20px;
+  padding: 10px 0;
   border-top: 1px solid var(--bar-border);
   line-height: 1.4;
 }
 .tab-summary li time {
   flex: none;
-  width: 64px;
+  align-self: flex-start;
+  line-height: 1.6;
+}
+.tab-summary li > .state {
+  min-width: 8em;
 }
 .tab-summary .recording {
   display: flex;
@@ -1472,7 +1523,8 @@ body {
 }
 @media (max-width: 560px) {
   .tab-summary {
-    padding: 16px 12px;
+    padding: 16px 14px;
+    font-size: 16px;
   }
   .tab-summary .buttons {
     width: 100%;
@@ -1481,7 +1533,7 @@ body {
     flex-wrap: wrap;
     gap: 2px 12px;
   }
-  .tab-summary li > span:last-child {
+  .tab-summary li > .said {
     flex-basis: 100%;
   }
 }

@@ -372,17 +372,22 @@ Each tab keeps the view you left it in. **Show summary** and **Show terminal**
 in the menu (right-click or long-press the header) do the same and also work for
 tabs in the background.
 
-The summary shows the tab's state, what it is doing and what it did before. The
-terminal keeps running underneath at the same size, and your typing does not
+The summary shows the tab's state, what it is doing and, under **Earlier**, what
+it did before, newest first. If you scroll down to read, new entries do not move
+your place. The clock on top is this computer's, with its time zone. Other times
+say how long ago something was. Point at one, focus it with the keyboard or tap it
+to see the full local date and time in the same place.
+
+The terminal keeps running underneath at the same size, and your typing does not
 reach it. Idle means that nothing is running and the tab can take its next
 command or request, whatever finished before. Recognition may be imperfect, so
 check the terminal before you rely on a state or summary.
 
 ### Recordings
 
-- Recordings are asciicast v2 files in `~/.dtmux/recordings`. Click **Copy
-  recording folder** in the summary to get the path, and play a file with
-  `asciinema play`.
+- Recordings are asciicast v2 files in `~/.dtmux/recordings`. Choose **Copy
+  recording folder** in the tab's menu, also under **More…** in the summary, to
+  get the path, and play a file with `asciinema play`.
 - Keystrokes are not recorded. Everything the terminal prints is recorded,
   including echoed input and any secrets. Only your user account can read the
   files.

@@ -50,6 +50,19 @@ export function ago(at, now = Date.now()) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+// The same moment in full, on this computer's clock: 2026-12-30 16:20:05.
+export function fullTime(at) {
+  const d = new Date(at);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+// What the clock on top says: the time here, and its zone ("GMT+1", or "UTC").
+export function clockText(at = Date.now()) {
+  const zone = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(at).find((part) => part.type === 'timeZoneName')?.value;
+  return [fullTime(at), zone].filter(Boolean).join(' ');
+}
+
 // One line on the recording itself.
 export function recordingText(status) {
   if (!status) return 'Connecting to the recording…';
@@ -74,19 +87,84 @@ const el = (tag, className, text) => {
   return e;
 };
 
-// `onTerminal()`, `onMenu(x, y)`, `onCopy(text)`. Returns { el, update(name, status), focus() }.
-export function makeTabSummary({ onTerminal, onMenu, onCopy }) {
+// Leaves alone what says so already: a selection in it stays.
+const put = (e, value) => e.textContent !== value && (e.textContent = value);
+
+// A time that says how long ago, and in full while it is pointed at or has the
+// keyboard's focus. A tap or Enter keeps it so until the next, or until the
+// focus goes. Both texts share one place, so nothing beside them moves.
+function makeTime(what) {
+  const time = el('time', 'when');
+  const [short, full] = [el('span', 'ago'), el('span', 'full')];
+  time.append(short, full);
+  time.tabIndex = 0;
+  time.setAttribute('role', 'button');
+  const pin = (on) => {
+    time.classList.toggle('pinned', on);
+    time.setAttribute('aria-pressed', String(on));
+  };
+  pin(false);
+  let touched = false;
+  time.addEventListener('pointerdown', (e) => (touched = e.pointerType !== 'mouse'));
+  time.addEventListener('click', () => touched && pin(!time.classList.contains('pinned')));
+  time.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    pin(!time.classList.contains('pinned'));
+  });
+  time.addEventListener('blur', () => pin(false));
+  return {
+    el: time,
+    set(at) {
+      put(short, ago(at));
+      if (put(full, fullTime(at)) === false) return;
+      time.dateTime = new Date(at).toISOString();
+      time.setAttribute('aria-label', `${what} ${fullTime(at)}`);
+    },
+  };
+}
+
+// Put `wanted` elements into `parent`, in order, without touching those that
+// are in place: that would lose a selection, the focus or what is open.
+function arrange(parent, wanted) {
+  for (const e of [...parent.children]) if (!wanted.includes(e)) e.remove();
+  wanted.forEach((e, i) => parent.children[i] !== e && parent.insertBefore(e, parent.children[i] ?? null));
+}
+
+// One entry of the history.
+function historyRow({ at, state }) {
+  const li = el('li');
+  const time = makeTime('At');
+  const what = el('span', 'state', stateWord(state));
+  what.dataset.state = state;
+  const text = el('span', 'said');
+  li.append(time.el, what, text);
+  return {
+    el: li,
+    is: (h) => h.at === at && h.state === state,
+    update(h) {
+      time.set(at);
+      put(text, h.summary);
+    },
+  };
+}
+
+// `onTerminal()`, `onMenu(x, y)`. Returns { el, update(name, status), tick(),
+// focus() }; tick() moves the clock, and is to be called each second.
+export function makeTabSummary({ onTerminal, onMenu }) {
   const box = el('section', 'tab-summary');
   box.tabIndex = -1;
   box.setAttribute('aria-label', 'Tab summary');
   const card = el('div', 'card');
+  const clock = el('time', 'clock');
+  const tick = () => put(clock, clockText());
   const head = el('div', 'head');
   const state = el('span', 'state');
   const name = el('strong');
   const back = el('button', '', 'Show terminal');
   const more = el('button', '', 'More…');
   back.title = 'Also the first choice when you right-click the tab';
-  more.title = 'The tab’s menu: rename, disconnect, close…';
+  more.title = 'The tab’s menu: rename, copy the recording’s folder, disconnect, close…';
   back.addEventListener('click', onTerminal);
   more.addEventListener('click', () => {
     const r = more.getBoundingClientRect();
@@ -97,56 +175,74 @@ export function makeTabSummary({ onTerminal, onMenu, onCopy }) {
   head.append(state, name, buttons);
   const summary = el('p', 'summary');
   summary.setAttribute('aria-live', 'polite');
-  const facts = el('p', 'facts');
+  const facts = el('div', 'facts');
+  const [command, cwd, source] = [el('span'), el('span'), el('span')];
+  const [told, output] = ['Summary', 'Output'].map((what) => {
+    const time = makeTime(what);
+    const item = el('span', '', `${what} `);
+    item.append(time.el);
+    return { el: item, set: (at) => ((item.hidden = !at), at && time.set(at)) };
+  });
+  facts.append(command, cwd, source, told.el, output.el);
   const problem = el('p', 'problem');
   const earlier = el('h2', '', 'Earlier');
   const list = el('ol');
   const rec = el('div', 'recording');
   const recText = el('span');
-  const copy = el('button', '', 'Copy recording folder');
-  let dir = '';
-  copy.addEventListener('click', () => dir && onCopy(dir));
-  rec.append(recText, copy);
-  card.append(head, summary, facts, problem, earlier, list, rec);
+  rec.append(recText);
+  card.append(clock, head, summary, facts, problem, earlier, list, rec);
   box.append(card);
 
   const set = (e, text) => {
-    if (e.textContent !== text) e.textContent = text;
+    put(e, text ?? '');
     e.hidden = !text;
   };
-  let listSig = null;
+  let rows = []; // of the history, newest first
+
+  // What is new comes in at the top. Who is there sees it. Who has scrolled
+  // down keeps what they read where it is. Returns what puts it back there.
+  function holdPlace() {
+    if (!(box.scrollTop > 4)) return () => {};
+    const edge = box.getBoundingClientRect().top;
+    const seen = [...card.children].filter((e) => e !== list).concat(rows.map((row) => row.el))
+      .map((e) => ({ e, rect: e.getBoundingClientRect() }))
+      .filter(({ e, rect }) => !e.hidden && rect.bottom > edge)
+      .sort((a, b) => a.rect.top - b.rect.top);
+    return () => {
+      const still = seen.find(({ e }) => !e.hidden && (e.parentElement === card || e.parentElement === list));
+      if (still) box.scrollTop += still.e.getBoundingClientRect().top - still.rect.top;
+    };
+  }
   function update(title, status) {
+    const keepPlace = holdPlace();
+    tick();
     const s = status?.state ?? 'starting';
     if (state.dataset.state !== s) state.dataset.state = s;
     set(state, stateWord(s));
     set(name, title);
     set(summary, status?.summary || (s === 'unavailable' ? 'No summary is available. The recording goes on.' : 'No summary yet.'));
-    set(facts, [status?.command, status?.cwd, status?.updatedAt && `summary ${ago(status.updatedAt)}`, status?.lastOutputAt && `output ${ago(status.lastOutputAt)}`, status?.model].filter(Boolean).join('  ·  '));
+    set(command, status?.command);
+    set(cwd, status?.cwd);
+    set(source, !status?.model ? '' : `summarized by ${status.model === 'rules' ? 'fixed rules' : status.model}`);
+    told.set(status?.updatedAt);
+    output.set(status?.lastOutputAt);
     set(problem, [status?.historyError && `Summaries are not being saved: ${status.historyError}`, modelText(status)].filter(Boolean).join('\n'));
     const past = [...(status?.history ?? [])].reverse();
     if (past[0]?.summary === status?.summary) past.shift(); // the one above
-    const sig = JSON.stringify(past.map((h) => [h.at, h.state, h.summary, ago(h.at)]));
-    if (sig !== listSig) {
-      listSig = sig;
-      list.replaceChildren(
-        ...past.map((h) => {
-          const li = el('li');
-          const time = el('time', '', ago(h.at));
-          time.dateTime = new Date(h.at).toISOString();
-          time.title = new Date(h.at).toLocaleString();
-          const what = el('span', 'state', stateWord(h.state));
-          what.dataset.state = h.state;
-          li.append(time, what, el('span', '', h.summary));
-          return li;
-        }),
-      );
-      earlier.hidden = list.hidden = !past.length;
-    }
+    // A row stays the same element for as long as it is listed, so what is new
+    // takes neither the focus nor a selection from it.
+    const left = new Set(rows);
+    rows = past.map((h) => {
+      const row = [...left].find((old) => old.is(h)) ?? historyRow(h);
+      left.delete(row);
+      row.update(h);
+      return row;
+    });
+    arrange(list, rows.map((row) => row.el));
+    earlier.hidden = list.hidden = !past.length;
     set(recText, recordingText(status));
     rec.classList.toggle('bad', Boolean(status?.recordingError));
-    dir = status?.dir ?? '';
-    copy.hidden = !dir;
-    if (copy.title !== dir) copy.title = dir;
+    keepPlace();
   }
-  return { el: box, update, focus: () => box.focus({ preventScroll: true }) };
+  return { el: box, update, tick, focus: () => box.focus({ preventScroll: true }) };
 }
