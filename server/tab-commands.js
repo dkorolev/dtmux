@@ -25,7 +25,7 @@ export const TAB_USAGE = `usage: dtmux tabs [--json]
        dtmux tab status TARGET [--json]
        dtmux tab screen TARGET
        dtmux tab recap  TARGET [--final] [--json]
-       dtmux tab view   TARGET [terminal | summary | split]
+       dtmux tab view   TARGET [terminal | split]
        dtmux tab ask    TARGET [--preview] "what should happen there"
        dtmux tab send   TARGET [--preview] "one exact line"
 
@@ -136,12 +136,12 @@ function table(tabs) {
 
 async function changeView({ tab }, view, print) {
   if (view !== undefined && !VIEWS.includes(view)) throw new NotThere(`A tab shows ${VIEWS.join(', ')}, and not ${JSON.stringify(seen(view))}.`);
-  if (!tab.tracked || !tab.id) throw new NotThere('Only a tracked tab has a summary or a split view. This one shows its terminal.');
+  if (!tab.tracked || !tab.id) throw new NotThere('Only a tracked tab has a split view. This one shows its terminal.');
   if (view === undefined) return print(tab.view);
   await plainTmux.command(viewCommand({ w: tab.window, uid: tab.id, view })).catch(() => {});
   const now = (await openTabs()).find((t) => t.window === tab.window);
   if (now?.id !== tab.id || !now.tracked || now.view !== view) throw new NotThere('The tab changed, so its view may not be what you asked for. Look again.');
-  print(`${seen(tab.name)} (${tab.window}) shows ${view === 'terminal' ? 'its terminal' : view === 'split' ? 'a split view' : 'its summary'}.`);
+  print(`${seen(tab.name)} (${tab.window}) shows ${view === 'terminal' ? 'its terminal' : 'a split view'}.`);
 }
 
 // Reads the keyboard from the start, so that what is typed while a preview is

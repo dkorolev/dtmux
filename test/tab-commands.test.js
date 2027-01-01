@@ -41,7 +41,7 @@ test('only the terminal that was named is typed into, not one that has its ID si
 });
 
 test('a view is read and written strictly', () => {
-  assert.deepEqual(['split', 'terminal', 'terminal:split', '', 'split:x', 'summary;'].map((v) => parseView(v)?.last), ['split', 'summary', 'split', undefined, undefined, undefined]);
+  assert.deepEqual(['split', 'terminal', 'terminal:split', 'summary', 'terminal:summary', '', 'split:x', 'summary;'].map((v) => parseView(v)?.view), ['split', 'terminal', 'terminal', 'split', 'terminal', undefined, undefined, undefined], 'a summary alone of before is a split view now');
   for (const bad of [{ w: '@1;' }, { uid: 'a,b' }, { view: 'x' }]) assert.equal(viewCommand({ w: '@1', uid: 'a', view: 'split', ...bad }), null);
 });
 

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { fakePage } from './fake-dom.js';
 
 const document = fakePage();
-const { LEFT, makeTabControl, shortcut } = await import('../public/tab-control.js');
+const { GO_MS, LEFT, makeTabControl, shortcut } = await import('../public/tab-control.js');
 const { CLOUD_NOTICE, makeDictation } = await import('../public/dictation.js');
 const { makeDivider, makeSplitSizes, makeSplitView, splitGeometry } = await import('../public/split-view.js');
 const { makeTabSummary } = await import('../public/tab-summary.js');
@@ -290,11 +290,11 @@ test('each tab keeps its view across a reload, and its header goes back to the o
   const data = new Map([['old', '["a"]']]);
   const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
   let views = makeTabViews(() => storage, 'new', 'old');
-  assert.deepEqual([views.of('a'), views.of('b'), views.other('a'), views.other('b')], ['summary', 'terminal', 'terminal', 'summary']);
+  assert.deepEqual([views.of('a'), views.of('b'), views.other('a'), views.other('b')], ['split', 'terminal', 'terminal', 'split'], 'a summary alone of before is a split view now');
   views.set('b', 'split');
   views.set('b', views.other('b'));
   views = makeTabViews(() => storage, 'new', 'old');
-  assert.deepEqual([views.of('a'), views.of('b'), views.other('b')], ['summary', 'terminal', 'split']);
+  assert.deepEqual([views.of('a'), views.of('b'), views.other('b')], ['split', 'terminal', 'split']);
   for (const bad of ['[]', '{"x":{"view":"y"}}', '{']) {
     data.set('new', bad);
     assert.equal(makeTabViews(() => storage, 'new', 'none').of('x'), 'terminal');
@@ -323,7 +323,7 @@ test('a view chosen elsewhere is taken over, and one chosen here is not undone o
   const take = (...args) => { const { changed, tell, held } = views.take(...args); return [[...changed], tell, held]; };
   // What the page had before goes to tmux, once, and only what it had.
   const [, [first]] = take([tab('a', null), tab('b', null)]);
-  assert.deepEqual(first, { t: 'tab-view', id: 1, w: '@a', uid: 'a', view: 'summary', last: 'summary', keep: true });
+  assert.deepEqual(first, { t: 'tab-view', id: 1, w: '@a', uid: 'a', view: 'split', last: 'split', keep: true });
   views.done(first);
   assert.deepEqual(take([tab('a', null)]), [[], [], false]);
   // A tab behind is changed like any other, and one that is not tracked is not.
@@ -333,9 +333,9 @@ test('a view chosen elsewhere is taken over, and one chosen here is not undone o
   // Two clicks: until tmux has the second, what it says is of before.
   const one = views.ask({ id: '@c', uid: 'c' }, 'terminal');
   const two = views.ask({ id: '@c', uid: 'c' }, 'summary');
-  assert.deepEqual([one.last, two.view], ['split', 'summary']);
+  assert.deepEqual([one.last, two.view], ['split', 'split']);
   views.done(one);
-  assert.deepEqual([take([tab('c', 'terminal', 'split')]), views.of('c')], [[[], [], false], 'summary']);
+  assert.deepEqual([take([tab('c', 'terminal', 'split')]), views.of('c')], [[[], [], false], 'split']);
   // Lost with the connection. What tmux has counts, which can be a later choice.
   views.reconnected();
   assert.deepEqual([take([tab('c', 'terminal', 'split')]), views.of('c')], [[['c'], [], false], 'terminal']);
@@ -344,13 +344,13 @@ test('a view chosen elsewhere is taken over, and one chosen here is not undone o
   views.ask({ id: '@c', uid: 'c' }, 'summary');
   views.reconnected();
   const [, [again]] = take([tab('c', null)]);
-  assert.deepEqual([again.view, again.keep], ['summary', true]);
+  assert.deepEqual([again.view, again.keep], ['split', true]);
   // That was lost, too, and a terminal chose another one meanwhile.
   views.reconnected();
-  assert.deepEqual([take([tab('c', 'split')]), views.of('c')], [[['c'], [], false], 'split']);
-  views.done(views.ask({ id: '@c', uid: 'c' }, 'summary'));
+  assert.deepEqual([take([tab('c', 'terminal', 'split')]), views.of('c')], [[['c'], [], false], 'terminal']);
+  views.done(views.ask({ id: '@c', uid: 'c' }, 'split'));
   // Not while something is going out in it.
-  assert.deepEqual([take([tab('c', 'terminal', 'summary')], () => true), views.of('c')], [[[], [], true], 'summary']);
+  assert.deepEqual([take([tab('c', 'terminal', 'summary')], () => true), views.of('c')], [[[], [], true], 'split']);
   assert.deepEqual(take([tab('c', 'terminal', 'summary')])[0], ['c']);
 });
 
@@ -653,7 +653,7 @@ test('a plan ends with the list, the tab or the text it was made for, and a long
     s.statuses.one = { choice: 'session' };
     const f = s.inline();
     f.type(f.request, 'the latest');
-    f.enter(f.request);
+    f.button('Preview').fire('click');
     s.control.onMessage({ id: 1, ...PLAN });
     s.pass(1000);
     return { s, f };
@@ -891,4 +891,91 @@ test('an agent counts as left only when that was seen, and the instruction stays
     s.control.onMessage({ id, ran: true, left, now });
     assert.deepEqual([f.status(), f.request.value], [said, kept]);
   }
+});
+
+test('one Cmd+Enter drafts a line and sends it after a moment, and Escape, Cancel or a change stops that', () => {
+  const DRAFT = { ticket: 'T1', program: 'zsh', agent: false, input: 'npm test', model: 'a model' };
+  const start = (by = (f) => f.enter(f.request)) => {
+    const s = setup();
+    const f = s.inline();
+    f.type(f.request, 'run the tests');
+    by(f);
+    s.control.onMessage({ id: 1, ...DRAFT });
+    return { s, f };
+  };
+  // It is shown first, and goes by itself.
+  let { s, f } = start();
+  assert.equal(f.status(), 'Sending this in a moment. Esc or Cancel stops it.');
+  assert.equal(f.preview.value, 'npm test');
+  s.tick(GO_MS - 1);
+  assert.equal(s.of('send').length, 0);
+  s.tick(1);
+  assert.deepEqual(s.of('send'), [{ t: 'tab-control', action: 'send', id: 1, ticket: 'T1', input: 'npm test' }]);
+  s.tick(GO_MS);
+  assert.equal(s.of('send').length, 1, 'once');
+  // Escape keeps it, and it can still be sent by hand.
+  ({ s, f } = start());
+  f.root.fire('keydown', { key: 'Escape' });
+  assert.match(f.status(), /^Not sent\. It stays here to read or change\./);
+  s.tick(GO_MS * 2);
+  assert.equal(s.of('send').length, 0);
+  assert.equal(f.preview.value, 'npm test');
+  f.enter(f.preview);
+  assert.equal(s.of('send').length, 1);
+  // So does the button, which says Cancel for as long as it waits.
+  ({ s, f } = start());
+  f.button('Cancel').fire('click');
+  s.tick(GO_MS * 2);
+  assert.deepEqual([s.of('send').length, f.preview.value, Boolean(f.button('Discard'))], [0, 'npm test', true]);
+  // A change of the line or of the instruction.
+  for (const change of [(x) => x.type(x.preview, 'npm test -- --watch'), (x) => x.type(x.request, 'run the other tests')]) {
+    ({ s, f } = start());
+    change(f);
+    s.tick(GO_MS * 2);
+    assert.equal(s.of('send').length, 0);
+  }
+  // Another tab in front.
+  ({ s, f } = start());
+  s.control.suspend(LEFT);
+  s.tick(GO_MS * 2);
+  assert.equal(s.of('send').length, 0);
+  // The page out of sight.
+  ({ s, f } = start());
+  document.visibilityState = 'hidden';
+  document.fire('visibilitychange');
+  document.visibilityState = 'visible';
+  s.tick(GO_MS * 2);
+  assert.equal(s.of('send').length, 0);
+  // The button previews only, as before.
+  ({ s, f } = start((x) => x.button('Preview').fire('click')));
+  assert.equal(f.status(), 'Ready to review. Nothing is sent yet.');
+  s.tick(GO_MS * 2);
+  assert.equal(s.of('send').length, 0);
+  // A second Cmd+Enter does not wait.
+  ({ s, f } = start());
+  s.pass(300);
+  f.enter(f.preview);
+  assert.equal(s.of('send').length, 1);
+  s.tick(GO_MS * 2);
+  assert.equal(s.of('send').length, 1);
+});
+
+test('one Cmd+Enter presses the keys of a plan after a moment, and what the plan leads to is approved by hand', () => {
+  const PLAN = { ticket: 'K1', program: 'Codex', agent: true, model: null, plan: { title: 'Go to row 1', about: '', question: '', keys: ['↑ × 3'], again: true } };
+  const s = setup();
+  s.statuses.one = { choice: 'session' };
+  const f = s.inline();
+  f.type(f.request, 'the latest');
+  f.enter(f.request);
+  s.control.onMessage({ id: 1, ...PLAN });
+  assert.equal(f.status(), 'Pressing these keys in a moment. Esc or Cancel stops it.');
+  s.tick(GO_MS);
+  assert.deepEqual(s.of('press'), [{ t: 'tab-control', action: 'press', id: 1, ticket: 'K1' }]);
+  // It led to where the rest can be seen: that is previewed, and waits.
+  s.control.onMessage({ id: 1, ran: true, outcome: 'changed', again: true });
+  const next = s.of('preview').at(-1).id;
+  s.control.onMessage({ id: next, ...PLAN, ticket: 'K2' });
+  assert.equal(f.status(), 'Ready to press. Nothing is pressed yet.');
+  s.tick(GO_MS * 2);
+  assert.equal(s.of('press').length, 1);
 });

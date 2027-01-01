@@ -816,7 +816,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       view?.update(w.name, tracking.get(w.uid));
       const g = splitOf(w);
       if (g) placeSplit(w, g);
-      winEl.classList.toggle('summarized', kind === 'summary' || g?.mode === 'panel');
+      winEl.classList.toggle('summarized', g?.mode === 'panel');
       winEl.classList.toggle('split-view', kind === 'split');
     }
     replay.settle(activeWindow);
@@ -847,9 +847,6 @@ export function startTmuxMode({ container, toolbar, params }) {
   function makeOverview(w, kind, winEl) {
     const summary = makeTabSummary({
       onTerminal: () => setView(w.uid, 'terminal'),
-      ...(kind === 'split'
-        ? { onSummary: () => setView(w.uid, 'summary') }
-        : { onSplit: () => setView(w.uid, 'split'), onAsk: () => control.ask(liveWindows.find((x) => x.uid === w.uid), lastState) }),
       onMenu: (x, y) => showTabMenu(w.uid, x, y),
       replay: { attach: (anchor, chip, step) => replay.attach(anchor, chip, () => {
         const s = liveWindows.some((x) => x.id === w.id && x.id === activeWindow) && step();
@@ -857,10 +854,6 @@ export function startTmuxMode({ container, toolbar, params }) {
       }) },
     });
     const common = { kind, uid: w.uid, update: summary.update, tick: summary.tick };
-    if (kind === 'summary') {
-      winEl.append(summary.el);
-      return { ...common, focus: summary.focus, remove: () => summary.el.remove() };
-    }
     const composer = control.inline(w, lastState);
     const split = makeSplitView({ summary, composer, onSize: (mode, part, keep) => resizeSplit(w.uid, mode, part, keep) });
     winEl.append(split.panel, split.divider, split.bar);
@@ -1338,7 +1331,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       lines.push('', `Tracked · ${recordingText(status)}`);
       if (isStale(status)) lines.push(linkText(status));
       if (status) lines.push(`${isStale(status) ? 'Before that: ' : ''}${stateWord(status.state)}${status.summary ? `: ${withoutTicks(status.summary, { rules: status.model === 'rules' })}` : ''}`);
-      const other = { terminal: 'terminal', summary: 'summary', split: 'split view' }[views.other(w.uid)];
+      const other = { terminal: 'terminal', split: 'split view' }[views.other(w.uid)];
       lines.push('', w.active ? `Drag to reorder · click for the ${other} · right-click for more` : `Drag to reorder · right-click for the ${other} and more`);
     } else lines.push('', 'Drag to reorder · right-click for more');
     return lines.join('\n');
@@ -1634,7 +1627,6 @@ export function startTmuxMode({ container, toolbar, params }) {
               ? [
                   ...[
                     ['terminal', 'Show terminal', 'Go to this tab and show its terminal again'],
-                    ['summary', 'Show summary', 'Go to this tab and show what it is doing in place of its terminal, which keeps running'],
                     ['split', 'Split view', 'Go to this tab and show its summary and a field for instructions beside the live terminal'],
                   ].filter(([view]) => view !== viewOf(t.w)).map(([view, label, title]) => [label, title, () => setView(t.w.uid, view)]),
                   null,

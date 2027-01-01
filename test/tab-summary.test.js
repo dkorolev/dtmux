@@ -172,8 +172,7 @@ test('a step says how long it took, and the one that goes on counts', (t) => {
   assert.deepEqual(took(), [['', true]]);
 });
 
-test('the buttons of a summary are those that it was given something to do for', () => {
+test('a summary has one button for the terminal and one for the menu', () => {
   const names = (options) => makeTabSummary({ onTerminal() {}, onMenu() {}, ...options }).el.all((e) => e.tag === 'button' && !e.classList.contains('elapsed')).map((b) => b.textContent);
-  assert.deepEqual(names({ onAsk() {}, onSplit() {} }), ['Give instruction…', 'Show terminal', 'Split view', 'More…']);
-  assert.deepEqual(names({ onSummary() {} }), ['Show terminal', 'Show summary', 'More…']);
+  assert.deepEqual(names({}), ['Show terminal', 'More…']);
 });
