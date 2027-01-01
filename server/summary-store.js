@@ -1,6 +1,6 @@
 // Every summary of every tracked tab, kept for good.
 //
-//   ~/.dtmux/recordings/<dtmux ID>/summaries.jsonl  { at, state, summary, model, rec?, moment?, screen?, seen?, source? }
+//   ~/.dtmux/recordings/<dtmux ID>/summaries.jsonl  { at, state, summary, model, rec?, event?, report?, moment?, screen?, seen?, source? }
 //
 // The daemon appends and nothing rewrites or deletes: not a rotated or pruned
 // recording, not a closed or forgotten tab. `model` is "rules" or the model

@@ -400,6 +400,16 @@ look them up anywhere else, and leaves out what is not on the screen. The line
 **Earlier** folds repeated summaries into one row with a count. Open the row for
 its other wordings and details.
 
+When a coding agent exits, the summary says so once the shell is back, and that
+the session can be resumed if the agent printed how. A suspended agent and one
+that lost its connection are told apart. The resume command and its session ID
+stay on your screen only. dtmux keeps them out of summaries, stored files and
+what the local model is given.
+
+A command that ran at the shell prompt is summarized as what ran and how it came
+out, such as "Ran npm test. Output was 17 tests passed." A short result needs no
+model. What is still being typed at the prompt is not treated as news.
+
 ### Recordings
 
 - Recordings are asciicast v2 files in `~/.dtmux/recordings`. Choose **Copy
@@ -645,6 +655,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/remote-mirror.js`  | the copy of it on this computer                      |
 | `server/agent-report.js`   | reads a coding agent's report, model and quota       |
 | `public/tab-history.js`    | folds repeated summaries                             |
+| `server/agent-exit.js`     | tells how a coding agent's session ended             |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |

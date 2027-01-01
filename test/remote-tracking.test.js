@@ -130,7 +130,7 @@ test('what is still on the screen is not told again after the past, by this daem
   const [failed, other] = ['Error: disk full', 'Error: no such target'];
   const first = await daemon([moment(1, failed, began)], now(failed, began - 2000));
   assert.equal(first.rows.length, 1, JSON.stringify(first.rows));
-  assert.deepEqual([first.state, first.summary, first.shown], ['error', `Ran make. Last output: ${failed}`, 1]);
+  assert.deepEqual([first.state, first.summary, first.shown], ['error', `Ran make. Output was ${failed}.`, 1]);
   const { screen: mark, seen, ...row } = first.rows[0];
   assert.match(mark, /^[\da-f]{32}$/);
   assert.equal(seen, began);
@@ -139,12 +139,12 @@ test('what is still on the screen is not told again after the past, by this daem
   for (let i = 0; i < 2; i++) assert.deepEqual(await daemon([], now(failed, began - 2000)), first, 'nor by the next ones');
   // The same again on the screen, and it ran since.
   const again = await daemon([], now(failed, began + 1));
-  assert.deepEqual(again.rows.map((e) => e.summary), [first.summary, 'The command reported an error.']);
+  assert.deepEqual(again.rows.map((e) => [e.moment, e.summary]), [[1, first.summary], [undefined, first.summary]]);
   // Something else went wrong, and was noted.
   await new Promise((r) => setTimeout(r, 2500));
   const noted = skewed(Date.now());
   const changed = await daemon([moment(2, other, noted)], now(other, noted - 1000));
-  assert.deepEqual([changed.rows.length, changed.summary], [3, `Ran make. Last output: ${other}`]);
+  assert.deepEqual([changed.rows.length, changed.summary], [3, `Ran make. Output was ${other}.`]);
   assert.deepEqual(await daemon([], now(other, noted - 1000)), changed);
   // And over, which only the screen says.
   const over = await daemon([], now('Done.', noted + 9000));
@@ -161,10 +161,14 @@ test('another failure right after one that was seen live is told, and the one th
   // was gone by then.
   const { at } = seen.rows[0];
   const own = (ms) => moment(1, failed, skewed(ms));
-  assert.deepEqual((await daemon([own(at + 500)], now(failed, skewed(began)))).rows, seen.rows, 'its own moment');
+  // Its own moment is not told. The screen, with the prompt back, says how it came out.
+  const whole = [[undefined, 'The command reported an error.'], [undefined, `Ran make. Output was ${failed}.`]];
+  const back = await daemon([own(at + 500)], now(failed, skewed(began)));
+  assert.deepEqual(back.rows.map((e) => [e.moment, e.summary]), whole);
+  assert.equal(back.rows[1].source, back.rows[0].source, 'of the same screen');
   const both = await daemon([own(at + 500), moment(2, other, skewed(at + 2000))], now(other, skewed(at + 1000)));
-  assert.deepEqual(both.rows.map((e) => [e.moment, e.summary]), [[undefined, 'The command reported an error.'], [2, `Ran make. Last output: ${other}`]]);
-  assert.equal(both.summary, `Ran make. Last output: ${other}`);
+  assert.deepEqual(both.rows.map((e) => [e.moment, e.summary]), [...whole, [2, `Ran make. Output was ${other}.`]]);
+  assert.equal(both.summary, `Ran make. Output was ${other}.`);
   assert.deepEqual(await daemon([], now(other, skewed(at + 1000))), both, 'nor by the next daemon');
   // A hash tells them apart. What was on the screen is not kept.
   assert.match(both.rows[0].source, /^[\da-f]{32}$/);
