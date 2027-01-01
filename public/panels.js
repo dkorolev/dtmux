@@ -16,10 +16,35 @@
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 const W = 62; // the gh box's inner width, in characters
 
+// What Settings says of the local models. `status`: modelsStatus() of the
+// daemon, or null while it is not known. -> { line, bad, rows: [{ name, why,
+// ok }], button, busy }; no `button` when there is nothing to get.
+export function modelsView(status) {
+  if (!status) return { line: 'looking…', bad: false, rows: [], button: null, busy: false };
+  const { pull } = status;
+  const missing = status.models.filter((m) => !m.installed);
+  const downloading = pull?.state === 'downloading';
+  const rows = status.models.map((m) => ({
+    name: m.tag, ok: m.installed,
+    why: m.installed ? `installed · ${m.use}` : downloading && pull.tag === m.tag ? `downloading, ${pull.percent}% of ${m.gb} GB` : `missing · ${m.gb} GB · ${m.use}`,
+  }));
+  const gb = Math.round(missing.reduce((sum, m) => sum + m.gb, 0) * 10) / 10;
+  const line = status.ollama === 'missing' ? status.help
+    : pull?.state === 'failed' ? `The download${pull.tag ? ` of ${pull.tag}` : ''} failed: ${pull.error}`
+    : downloading ? `Downloading ${pull.tag}.`
+    : missing.length ? `${status.ollama === 'running' ? 'Ollama is running.' : 'Ollama is installed.'} ${missing.length === 1 ? 'One model is' : `${missing.length} models are`} missing.`
+    : `${status.ollama === 'running' ? 'Ollama is running' : 'Ollama is installed, and dtmux starts it when it is needed'}. All models are here.`;
+  return {
+    line, bad: status.ollama === 'missing' || pull?.state === 'failed', rows, busy: downloading,
+    button: status.ollama === 'missing' || !missing.length ? null : downloading ? 'Downloading…' : `Download ${missing.length === 1 ? 'it' : `all ${missing.length}`} (${gb} GB)`,
+  };
+}
+
 export function makePanels({ send, focus }) {
   let container = null; // the latest container status from the server
   let gh = null; // the open gh panel: { w, title, host, check, machine, busy, done, el, timer }
   let settings = null; // the open Settings panel: { el, data, ... }
+  let models = null; // the local models, as modelsStatus() of the daemon says
 
   // --- shared -------------------------------------------------------------
 
@@ -233,6 +258,7 @@ export function makePanels({ send, focus }) {
     settings.shade.append(settings.el);
     settings.el.tabIndex = -1;
     send({ t: 'settings-get' });
+    send({ t: 'models-get' });
     renderSettings();
     setTimeout(() => settings?.el.focus());
   }
@@ -282,6 +308,31 @@ export function makePanels({ send, focus }) {
       row.append(log);
     }
     box.append(row);
+  }
+
+  // The local models, and a button that gets those that are missing. What it
+  // says is worked out in modelsView(), for the tests.
+  function renderModels(box) {
+    box.replaceChildren();
+    const v = modelsView(models);
+    box.append(el('h3', '', 'Local models'));
+    box.append(el('p', 'muted', 'Summaries and recaps are written on this computer, by models that Ollama runs. dtmux downloads one only when you ask here.'));
+    box.append(el('p', `state ${v.bad ? 'failed' : ''}`, v.line));
+    const list = el('ul', 'runtimes');
+    for (const m of v.rows) {
+      const li = el('li', m.ok ? 'ok' : 'quiet');
+      li.append(el('span', 'name', m.name), el('span', 'why', m.why));
+      list.append(li);
+    }
+    box.append(list);
+    if (v.button) {
+      const row = el('div', 'row');
+      const get = chamferButton('', v.button);
+      get.disabled = v.busy;
+      get.addEventListener('click', () => send({ t: 'models-install' }));
+      row.append(get);
+      box.append(row);
+    }
   }
 
   function renderRuntimes(box) {
@@ -412,6 +463,8 @@ export function makePanels({ send, focus }) {
     if (settings.el.childElementCount && active && settings.el.contains(active) && active.matches('input, select')) {
       const ghBox = settings.el.querySelector('.gh-sec');
       const runBox = settings.el.querySelector('.runtimes-box');
+      const modelsBox = settings.el.querySelector('.models-box');
+      if (modelsBox) renderModels(modelsBox);
       if (ghBox) renderGhSection(ghBox);
       if (runBox) renderRuntimes(runBox);
       return;
@@ -426,10 +479,12 @@ export function makePanels({ send, focus }) {
     const ghBox = el('section', 'gh-sec');
     const runBox = el('section', 'runtimes-box');
     const rbox = el('section', 'connectors-box');
+    const modelsBox = el('section', 'models-box');
+    renderModels(modelsBox);
     renderGhSection(ghBox);
     renderRuntimes(runBox);
     renderConnectors(rbox);
-    body.append(ghBox, runBox, rbox);
+    body.append(modelsBox, ghBox, runBox, rbox);
     const foot = el('div', 'foot');
     if (settings.note) foot.append(el('pre', settings.note.bad ? 'bad' : 'ok', settings.note.text));
     const save = chamferButton('primary', 'Save');
@@ -448,6 +503,10 @@ export function makePanels({ send, focus }) {
     switch (msg.t) {
       case 'gh':
         onGh(msg);
+        return true;
+      case 'models':
+        models = msg.status;
+        if (settings) renderSettings();
         return true;
       case 'container':
         container = msg.status;

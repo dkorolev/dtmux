@@ -255,7 +255,7 @@ function showConfig() {
 const restartLine = isSea()
   ? 'start this binary again; tmux, its windows and shells keep running'
   : 'run the code on disk now; tmux, its windows and shells keep running';
-const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | tabs | tab … | mcp | shell-integration zsh|bash]
+const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | models [install] | tabs | tab … | mcp | shell-integration zsh|bash]
 
   start    start the daemon unless it is running (the default)
   restart  ${restartLine}
@@ -264,6 +264,8 @@ const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | c
   status   is it running, and on which port
   forget-saved <id> [session]  remove a saved tab without taking over the browser session
   config   validate ${CONFIG_PATH} and print the effective config
+  models   which local models dtmux uses, and whether they are there
+  models install  download those that are missing, through Ollama
   tabs     list the open tabs, their terminals and IDs (--json)
   tab status|screen|view|ask|send  read one tab, change its view, or type into
            it after your yes (dtmux tab --help)
@@ -288,6 +290,18 @@ async function cli() {
     process.stdout.on('error', () => process.exit(1)); // such as "| head"
     const { tabCommand } = await import('../server/tab-commands.js');
     process.exitCode = await tabCommand(cmd === 'tabs' ? ['tabs', ...args] : args);
+  } else if (cmd === 'models' && (args.length === 0 || (args.length === 1 && args[0] === 'install'))) {
+    const { installModels, modelsStatus, showModels } = await import('../server/local-models.js');
+    let status = await modelsStatus();
+    if (args[0] === 'install' && status.ollama !== 'missing') {
+      let last = '';
+      status = await installModels({ say: ({ pull }) => {
+        const line = pull?.state === 'downloading' ? `${pull.tag} ${pull.percent}%` : '';
+        if (line && line !== last) console.log((last = line));
+      } });
+    }
+    console.log(showModels(status));
+    process.exitCode = status.ollama === 'missing' || status.pull?.state === 'failed' || (args[0] === 'install' && status.models.some((m) => !m.installed)) ? 1 : 0;
   } else if (cmd === 'mcp' && args[0] === '--control') {
     if (args.length !== 2 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(args[1])) die('--control needs the ID of one tracked tab. "Copy dtmux ID" in the menu of the tab has it.', 2);
     await mcp(args[1]);

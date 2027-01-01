@@ -589,12 +589,8 @@ each other, in parts and then as a whole, and both answers are shown, because on
 can be wrong where the other is not. dtmux says by its rules what the terminal is
 doing now, and the models do not decide that. The text loses its secrets before
 a model gets it, and each answer loses them again. Nothing leaves this computer.
-It needs Ollama with both models, about 10 GB.
-
-```bash
-ollama pull gemma4:e4b
-ollama pull qwen3.5:4b
-```
+It needs Ollama with both models, about 10 GB, which `dtmux models install`
+downloads.
 
 `DTMUX_RECAP_MODELS` names other local models, separated by commas. A recap
 takes 15 to 45 seconds.
@@ -751,9 +747,27 @@ it could mean. dtmux can miss a secret on the screen.
 ### Local model
 
 Summaries work without a model by using fixed rules. For better ones, install
-[Ollama](https://ollama.com) and run `ollama pull gemma3:1b`, which downloads
-about 0.8 GB. dtmux never downloads a model itself. Everything stays on this
+[Ollama](https://ollama.com) and get the models. Everything stays on this
 computer.
+
+**Settings**, in the menu at the top right, has a **Local models** section. It
+says whether Ollama is there and which models are, and one button downloads all
+that are missing. The same from a terminal is one command.
+
+```bash
+dtmux models            # what is there
+dtmux models install    # download what is missing
+```
+
+| Model        | Size   | For                          |
+| ------------ | ------ | ---------------------------- |
+| `gemma3:1b`  | 0.8 GB | the summary of a tracked tab |
+| `gemma4:e4b` | 6.6 GB | `dtmux tab recap`            |
+| `qwen3.5:4b` | 3.3 GB | `dtmux tab recap`            |
+
+dtmux downloads a model only when you ask in one of these two ways, and only
+these three. They come from Ollama's registry through the Ollama of this
+computer. dtmux does not install Ollama itself.
 
 The terminal shows everything as it is. A summary and the text for a model do
 not. dtmux takes out common forms of passwords, tokens and keys, a password that
@@ -1033,6 +1047,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
 | `server/mcp.js`            | `dtmux mcp`, stored summaries for an MCP client      |
 | `server/tab-commands.js`   | `dtmux tabs` and `dtmux tab`, tabs from a terminal   |
+| `server/local-models.js`   | `dtmux models`, what is there and getting the rest   |
 | `server/session-recap.js`  | `dtmux tab recap`, a terminal told by two models     |
 | `server/recap-final.js`    | `--final`, one recap from the two by a hosted model  |
 | `server/tab-view.js`       | which view a tracked tab shows, kept in tmux         |
