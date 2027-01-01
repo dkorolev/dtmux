@@ -315,12 +315,13 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }
   function holdPlace() {
     if (!(box.scrollTop > 4)) return () => {};
     const edge = box.getBoundingClientRect().top;
-    const seen = [...card.children].filter((e) => e !== list).concat(rows.map((row) => row.el))
-      .map((e) => ({ e, rect: e.getBoundingClientRect() }))
+    const seen = [...card.children].filter((e) => e !== list).map((e) => ({ e })).concat(rows.map((row) => ({ e: row.el, row, at: row.at })))
+      .map((one) => ({ ...one, rect: one.e.getBoundingClientRect() }))
       .filter(({ e, rect }) => !e.hidden && rect.bottom > edge)
       .sort((a, b) => a.rect.top - b.rect.top);
     return () => {
-      const still = seen.find(({ e }) => !e.hidden && (e.parentElement === card || e.parentElement === list));
+      // Not one that is gone, or that went up because it was seen again.
+      const still = seen.find(({ e, row, at }) => !e.hidden && (row ? rows.includes(row) && row.at === at : e.parentElement === card));
       if (still) box.scrollTop += still.e.getBoundingClientRect().top - still.rect.top;
     };
   }
@@ -364,6 +365,7 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }
       const row = [...left].find((old) => old.is(h)) ?? historyRow(h);
       left.delete(row);
       row.update(h);
+      row.at = h.at;
       return row;
     });
     arrange(list, rows.map((row) => row.el));

@@ -16,6 +16,10 @@ export class FakeElement {
   get textContent() { return this.own + this.children.map((c) => c.textContent).join(''); }
   set textContent(text) { this.children = []; this.own = String(text); }
   append(...nodes) { for (const n of nodes) { n.remove(); n.parent = this; this.children.push(n); } }
+  insertBefore(n, before) { n.remove(); n.parent = this; this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, n); }
+  replaceChildren(...nodes) { for (const c of [...this.children]) c.remove(); this.append(...nodes); }
+  get firstChild() { return this.children[0] ?? null; }
+  get lastChild() { return this.children.at(-1) ?? null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
   setAttribute(k, v) { this.attributes[k] = v; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }

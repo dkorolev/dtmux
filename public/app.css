@@ -985,7 +985,7 @@ body {
   border: 1px solid #e6b450;
   border-radius: 5px;
 }
-/* Below the summary, always in reach. */
+/* Above the summary, always in reach. */
 .composer.inline {
   flex: none;
   max-height: max(72%, min(100% - 48px, 280px));
@@ -993,7 +993,7 @@ body {
   padding: 0 12px 10px;
   font-size: 14px;
   background: var(--bar-bg);
-  border-top: 1px solid #555;
+  border-bottom: 1px solid #555;
 }
 @media (max-width: 560px) {
   .composer textarea {
@@ -1665,6 +1665,60 @@ body {
 }
 .split-panel .tab-summary li > .said {
   flex-basis: 100%;
+}
+/* The line between them, with a grip in the middle. More of it can be touched
+   than is seen. */
+.split-divider {
+  position: absolute;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.split-divider[data-mode='stacked'] {
+  cursor: row-resize;
+}
+.split-divider[hidden] {
+  display: none;
+}
+.split-divider::before {
+  content: '';
+  width: 3px;
+  height: 36px;
+  border-radius: 2px;
+  background: #666;
+}
+.split-divider[data-mode='stacked']::before {
+  width: 36px;
+  height: 3px;
+}
+.split-divider::after {
+  content: '';
+  position: absolute;
+  inset: 0 -2px;
+}
+.split-divider[data-mode='stacked']::after {
+  inset: -2px 0;
+}
+@media (pointer: coarse) {
+  .split-divider::after {
+    inset: 0 -10px;
+  }
+  .split-divider[data-mode='stacked']::after {
+    inset: -10px 0;
+  }
+}
+.split-divider:is(:hover, .dragging, :focus-visible)::before {
+  background: var(--accent);
+}
+.split-divider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-radius: 4px;
 }
 .split-bar {
   position: absolute;

@@ -7,7 +7,8 @@ import { fakePage } from './fake-dom.js';
 const document = fakePage();
 const { LEFT, makeTabControl, shortcut } = await import('../public/tab-control.js');
 const { CLOUD_NOTICE, makeDictation } = await import('../public/dictation.js');
-const { splitGeometry } = await import('../public/split-view.js');
+const { makeDivider, makeSplitSizes, makeSplitView, splitGeometry } = await import('../public/split-view.js');
+const { makeTabSummary } = await import('../public/tab-summary.js');
 const { makeTabViews } = await import('../public/tab-views.js');
 
 const DRAFT = { ticket: 'T1', program: 'zsh', agent: false, input: 'make test', model: 'small' };
@@ -221,14 +222,68 @@ test('the terminal and the panel share the page without overlap, at any size', (
       const g = splitGeometry(w, h, c);
       assert.equal(g.mode, mode);
       const { panel, term } = g;
+      assert.deepEqual([panel.x, panel.y], [0, 0], 'the instruction is at the top');
       if (!term) continue;
-      assert.ok(mode === 'side' ? panel.x + panel.w <= term.x : term.y + term.h <= panel.y);
+      // Below the panel there is room for the line above the terminal, too.
+      if (mode === 'side') assert.ok(panel.x + panel.w <= term.x);
+      else assert.deepEqual([term.x, term.y - 26 - (panel.y + panel.h), term.y + term.h], [0, 8, h]);
       assert.ok(term.cols * c.w <= term.w && term.rows * c.h <= term.h && term.x + term.w <= w && term.y + term.h <= h);
       assert.ok(panel.x + panel.w <= w && panel.y + panel.h <= h);
     }
   }
   const { panel } = splitGeometry(1400, 900, cell);
   assert.equal(panel.w, 560);
+});
+
+test('the instruction is on top, and below it what is now and what was before, the newest first', () => {
+  const s = setup();
+  const f = s.inline();
+  const summary = makeTabSummary({ onTerminal() {}, onMenu() {}, onCopy() {} });
+  const { panel } = makeSplitView({ summary, composer: f.form });
+  assert.deepEqual(panel.children, [f.form.el, summary.el]);
+  const said = (at, text) => ({ at, state: 'working', summary: text });
+  const history = [said(1000, 'Wrote the importer.'), said(2000, 'Ran nine tests.'), said(3000, 'Fixed the parser.')];
+  const update = (now) => summary.update('one', { state: 'working', summary: now, updatedAt: 9000, history });
+  const list = () => summary.el.all((e) => e.tag === 'ol')[0].children;
+  const texts = () => list().map((li) => li.children[2].children[0].textContent);
+  update('Writes the docs.');
+  assert.deepEqual(texts(), ['Fixed the parser.', 'Ran nine tests.', 'Wrote the importer.']);
+
+  // A page of rows 50 px high, below 100 px of what is now.
+  const box = summary.el;
+  box.getBoundingClientRect = () => ({ top: 0, bottom: 200 });
+  const place = (e, top, height) => (e.getBoundingClientRect = () => ({ top: top() - box.scrollTop, bottom: top() + height - box.scrollTop }));
+  for (const e of box.children[0].children) if (e.tag !== 'ol') place(e, () => 0, 100);
+  const lay = () => { for (const li of list()) place(li, () => 100 + list().indexOf(li) * 50, 50); };
+  lay();
+  const create = document.createElement;
+  document.createElement = (tag) => {
+    const e = create(tag);
+    if (tag === 'li') place(e, () => 100 + list().indexOf(e) * 50, 50);
+    return e;
+  };
+  try {
+    f.type(f.request, 'half a thought');
+    history.push(said(4000, 'Read the manual.'));
+    update('Writes the docs.');
+    assert.deepEqual([texts()[0], box.scrollTop], ['Read the manual.', 0], 'at the top, what is new is in sight');
+    // Reading "Ran nine tests.": it stays where it is on the screen.
+    const mine = list()[2];
+    box.scrollTop = 210;
+    const at = mine.getBoundingClientRect().top;
+    history.push(said(5000, 'Counted the rows.'));
+    update('Writes the docs.');
+    assert.deepEqual([list()[3], mine.getBoundingClientRect().top, box.scrollTop], [mine, at, 260]);
+    // It is seen again and goes up. The reader stays with the one after it.
+    const next = list()[4];
+    const nextAt = next.getBoundingClientRect().top;
+    history.push(said(6000, 'Ran nine tests.'));
+    update('Writes the docs.');
+    assert.deepEqual([texts()[0], list()[0], next.getBoundingClientRect().top], ['Ran nine tests.', mine, nextAt]);
+    assert.deepEqual([document.activeElement, f.request.value], [f.request, 'half a thought']);
+  } finally {
+    document.createElement = create;
+  }
 });
 
 test('each tab keeps its view across a reload, and its header goes back to the one it had', () => {
@@ -514,4 +569,196 @@ test('a list in the terminal is told of before Preview, or else after it, with t
   d.control.ask(d.state().windows[0], d.state());
   assert.equal(d.parts(document.body.children.at(-1)).request.value, 'keep me');
   d.control.close();
+});
+
+test('a chosen size leaves room for both parts, at any size of the window', () => {
+  const cell = { w: 7.8, h: 15.5 };
+  for (const [w, h] of [[820, 400], [1600, 900], [2600, 1400], [700, 560], [390, 900]]) {
+    for (const part of [-1, 0, 0.01, 0.3, 0.5, 0.8, 1, 9]) {
+      const { mode, panel, term, divider: d } = splitGeometry(w, h, cell, { side: part, stacked: part });
+      assert.ok(mode === 'side' ? panel.w >= 300 && term.w >= 320 && panel.w + 8 === term.x && term.x + term.w === w : panel.h >= 220 && term.h >= 134 && panel.h + 8 + 26 === term.y && term.y + term.h === h, `${w} ${h} ${part}`);
+      assert.deepEqual([d.at >= d.min && d.at <= d.max, mode === 'side' ? [d.x, d.w] : [d.y, d.h]], [true, [d.at, 8]]);
+    }
+  }
+  // The part stays when the window changes, also through one that is too small for it.
+  const at = (w) => splitGeometry(w, 900, cell, { side: 0.7 }).panel.w;
+  assert.deepEqual([at(2000), at(900), at(2000)], [1400, 572, 1400]);
+  for (const bad of [null, {}, { side: 'x' }, { side: NaN }]) assert.equal(splitGeometry(1400, 900, cell, bad).panel.w, 560);
+  assert.equal(splitGeometry(390, 420, cell, { side: 0.5 }).divider, null);
+});
+
+test('sizes are remembered by tab and layout, and what is broken in the storage is left out', () => {
+  let saved = null;
+  let writes = 0;
+  const storage = () => ({ getItem: () => saved, setItem: (k, v) => (writes++, (saved = v)) });
+  const s = makeSplitSizes(storage, 'k');
+  s.set('one', 'side', 0.6, false);
+  assert.deepEqual([s.of('one').side, writes], [0.6, 0]);
+  s.set('one', 'side', 0.61);
+  s.set('one', 'stacked', 0.3);
+  s.set('two', 'side', 0.5);
+  s.set('two', 'side', null);
+  const again = makeSplitSizes(storage, 'k');
+  assert.deepEqual([again.of('one'), again.of('two')], [{ side: 0.61, stacked: 0.3 }, null]);
+  for (let i = 0; i < 150; i++) s.set(`t${i}`, 'side', 0.5);
+  assert.equal(JSON.parse(saved).length, 100);
+  for (const bad of ['{', '7', '[1]', '[["a",{"side":7}],[3,{}],["b",null]]']) {
+    saved = bad;
+    assert.equal(makeSplitSizes(storage, 'k').of('a')?.side, undefined, bad);
+  }
+  const refused = makeSplitSizes(() => { throw new Error('no'); }, 'k');
+  refused.set('one', 'side', 0.5);
+  assert.equal(refused.of('one').side, 0.5);
+});
+
+test('the line between the parts is dragged with one pointer, moved with keys, and let go of cleanly', () => {
+  const page = {};
+  const real = globalThis.window;
+  globalThis.window = { addEventListener: (type, fn) => (page[type] = fn), removeEventListener: (type, fn) => page[type] === fn && delete page[type] };
+  try {
+    for (const [w, h, mode, axis, keys] of [[1000, 700, 'side', 'clientX', ['ArrowRight', 'ArrowLeft', 'ArrowUp']], [600, 1000, 'stacked', 'clientY', ['ArrowDown', 'ArrowUp', 'ArrowRight']]]) {
+      const calls = [];
+      let part = null;
+      const captured = new Set();
+      const divider = makeDivider({ panelId: 'p', onSize: (...call) => (calls.push(call), (part = call[1]), place()) });
+      const place = (width = w) => divider.place(splitGeometry(width, h, { w: 8, h: 16 }, { [mode]: part }), part);
+      const { el } = divider;
+      Object.assign(el, { setPointerCapture: (id) => captured.add(id), releasePointerCapture: (id) => captured.delete(id) });
+      place();
+      const now = () => Number(el.attributes['aria-valuenow']);
+      const pointer = (type, at, more) => el.fire(type, { pointerId: 1, button: 0, buttons: 1, isPrimary: true, [axis]: at, ...more });
+      const usual = now();
+      assert.deepEqual([el.attributes.role, el.tabIndex, el.attributes['aria-orientation'], el.attributes['aria-controls']], ['separator', 0, mode === 'side' ? 'vertical' : 'horizontal', 'p']);
+
+      // A click is no drag. Other buttons and fingers are nothing.
+      const down = pointer('pointerdown', 400);
+      assert.deepEqual([down.prevented, down.stopped, captured.size], [true, true, 1]);
+      pointer('pointermove', 402);
+      pointer('pointerup', 402);
+      pointer('pointerdown', 400, { button: 2 });
+      pointer('pointerdown', 400, { isPrimary: false });
+      pointer('pointermove', 500);
+      assert.deepEqual([calls, captured.size, el.className], [[], 0, 'split-divider']);
+
+      pointer('pointerdown', 400);
+      pointer('pointermove', 450);
+      pointer('pointermove', 700, { pointerId: 2 });
+      assert.equal(el.classList.contains('dragging'), true);
+      assert.deepEqual([calls.length, calls[0][2], now()], [1, false, usual + 5]);
+      pointer('pointerup', 450);
+      assert.deepEqual([calls.length, calls[1][2], now(), captured.size, el.classList.contains('dragging')], [2, true, usual + 5, 0, false]);
+      pointer('lostpointercapture', 450);
+      assert.equal(calls.length, 2);
+
+      // Broken off, it goes back.
+      for (const stop of [() => pointer('pointercancel', 0), () => pointer('lostpointercapture', 0), () => page.keydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })]) {
+        pointer('pointerdown', 400);
+        pointer('pointermove', 500);
+        assert.equal(now(), usual + 15);
+        stop();
+        assert.deepEqual([now(), captured.size, el.classList.contains('dragging'), calls.at(-1)[2]], [usual + 5, 0, false, true]);
+        pointer('pointermove', 900);
+        assert.equal(now(), usual + 5);
+      }
+      // Let go outside the page, where nobody told.
+      pointer('pointerdown', 400);
+      pointer('pointermove', 420);
+      pointer('pointermove', 900, { buttons: 0 });
+      assert.deepEqual([now(), captured.size], [usual + 7, 0]);
+      // Far off, it stops at the end.
+      pointer('pointerdown', 400);
+      pointer('pointermove', 9000);
+      assert.equal(now(), Number(el.attributes['aria-valuemax']));
+      pointer('pointerup', 9000);
+
+      assert.equal(el.fire('dblclick').prevented, true);
+      assert.deepEqual([part, now()], [null, usual]);
+      const key = (k, more) => el.fire('keydown', { key: k, ...more });
+      const used = key(keys[0]);
+      assert.deepEqual([used.prevented, used.stopped, now() > usual], [true, true, true]);
+      key(keys[1]);
+      assert.equal(now(), usual);
+      for (const [k, more] of [[keys[2]], ['a'], [' '], ['Enter'], [keys[0], { metaKey: true }]]) assert.equal(key(k, more).prevented, undefined, k);
+      key('Home');
+      assert.equal(now(), Number(el.attributes['aria-valuemin']));
+      key('End');
+      assert.equal(now(), Number(el.attributes['aria-valuemax']));
+
+      // It goes away in the middle of a drag, or has no place any more.
+      pointer('pointerdown', 400);
+      const count = calls.length;
+      divider.place(splitGeometry(390, 420, { w: 8, h: 16 }));
+      assert.deepEqual([el.hidden, captured.size, el.classList.contains('dragging'), calls.length], [true, 0, false, count]);
+      place();
+      pointer('pointerdown', 400);
+      divider.remove();
+      assert.deepEqual([captured.size, page.keydown], [0, undefined]);
+    }
+  } finally {
+    globalThis.window = real;
+  }
+});
+
+test('a drag that ends before the page was painted keeps where the pointer was', () => {
+  const real = globalThis.window;
+  const keys = new Set();
+  globalThis.window = { addEventListener: (type, fn) => keys.add(fn), removeEventListener: (type, fn) => keys.delete(fn) };
+  try {
+    // As in tmux-mode.js: painted in the next frame, or at once for one to keep.
+    const make = (w = 1200, h = 800) => {
+      const s = { sizes: makeSplitSizes(() => null, 'k'), frame: null, w, h };
+      const of = () => splitGeometry(s.w, s.h, { w: 8, h: 16 }, s.sizes.of('t'));
+      s.paint = () => { s.frame = null; const g = of(); s.divider.place(g, s.sizes.of('t')?.[g.mode]); };
+      s.divider = makeDivider({ panelId: 'p', onSize(mode, part, keep) {
+        s.sizes.set('t', mode, part, keep);
+        if (keep) s.paint();
+        else s.frame ??= s.paint;
+      } });
+      Object.assign(s.divider.el, { setPointerCapture() {}, releasePointerCapture() {} });
+      s.at = () => of().divider?.at;
+      s.pointer = (type, at, more) => s.divider.el.fire(type, { pointerId: 1, button: 0, buttons: 1, isPrimary: true, clientX: at, clientY: at, ...more });
+      s.paint();
+      return s;
+    };
+    const fast = make();
+    assert.equal(fast.at(), 480);
+    fast.pointer('pointerdown', 480);
+    fast.pointer('pointermove', 570);
+    fast.pointer('pointerup', 570);
+    assert.deepEqual([fast.at(), fast.divider.el.style.left], [570, '570px']);
+    // Without any move before it, and further than the last one.
+    fast.pointer('pointerdown', 570);
+    fast.pointer('pointerup', 620);
+    assert.equal(fast.at(), 620);
+    fast.pointer('pointerdown', 620);
+    fast.pointer('pointermove', 600);
+    fast.pointer('pointerup', 540);
+    assert.equal(fast.at(), 540);
+    // Let go unseen: where it was last held.
+    fast.pointer('pointerdown', 540);
+    fast.pointer('pointermove', 500);
+    fast.pointer('pointermove', 900, { buttons: 0 });
+    assert.equal(fast.at(), 500);
+    const low = make(600, 1000);
+    const from = low.at();
+    low.pointer('pointerdown', from);
+    low.pointer('pointermove', from + 90);
+    low.pointer('pointerup', from + 90);
+    assert.equal(low.at(), from + 90);
+
+    for (const painted of [false, true]) {
+      for (const stop of [(s) => s.pointer('pointercancel', 0), (s) => s.pointer('lostpointercapture', 0), (s) => [...keys].at(-1)({ key: 'Escape', preventDefault() {}, stopPropagation() {} }), (s) => s.divider.remove(), (s) => { s.w = 600; s.h = 1000; s.paint(); s.w = 1200; s.h = 800; s.paint(); }]) {
+        const s = make();
+        s.pointer('pointerdown', 480);
+        s.pointer('pointermove', 570);
+        if (painted) s.frame();
+        stop(s);
+        s.frame?.();
+        s.pointer('pointerup', 700);
+        assert.deepEqual([s.at(), s.sizes.of('t'), keys.size], [480, null, 0], `${painted} ${stop}`);
+      }
+    }
+  } finally {
+    globalThis.window = real;
+  }
 });
