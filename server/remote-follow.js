@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BadData, Mirror } from './remote-mirror.js';
 import { REMOTE_REC, followCommand, recorderSource } from './remote-recording.js';
+import { isRough, outputTimes } from './steps.js';
 import { reconnectDelay, sshArgs } from './remote-ssh.js';
 import { MUX_DIR } from './remote-kinds.js';
 import { journal } from './debug-journal.js';
@@ -41,9 +42,11 @@ const PROBLEMS = {
 //   onMoment(rec, moment), onDone via done(rec, seq)
 //   onNow(rec, frame)                       the screen and the recorder, now
 //   onOutput(rec, output)                   as it comes, once caught up
+//   onTimes(rec, times, rough)              when each output came, on its clock
 export class RemoteFollow {
-  constructor({ dir, target, known = () => 0, onLink, onCatchUp, onMoment = () => {}, onNow, onOutput, now = Date.now, delay = reconnectDelay }) {
-    Object.assign(this, { dir, target, known, onLink, onCatchUp, onMoment, onNow, onOutput, now, delay });
+  constructor({ dir, target, known = () => 0, onLink, onCatchUp, onMoment = () => {}, onNow, onOutput, onTimes = () => {}, now = Date.now, delay = reconnectDelay }) {
+    Object.assign(this, { dir, target, known, onLink, onCatchUp, onMoment, onNow, onOutput, onTimes, now, delay });
+    this.skew = 0; // what to add to the machine's clock for this one
     this.told = new Set(); // recordings whose next gap was told with their moments
     this.mirrors = new Map(); // recording -> Mirror
     this.child = null;
@@ -206,6 +209,7 @@ export class RemoteFollow {
     if (s.skew === null) {
       if (m?.t !== 'hello' || m.v !== 1 || !Number.isFinite(m.now)) throw new BadData('no greeting');
       s.skew = now - m.now; // its clock may be off
+      this.skew = s.skew;
       this._link('catching-up');
       return;
     }
@@ -248,7 +252,9 @@ export class RemoteFollow {
       const shown = typeof m.text === 'string' ? frame() : null;
       this.onNow(m.rec, { ...shown, dead: m.dead === true, gone: m.gone === true, recording: m.recording === true, error: m.error ? text(m.error, 200) : null, outputAt: Number.isFinite(m.output) ? at(m.output) : null, output: count(m.output, 8.64e15) });
     } else if (m.t === 'data') {
-      const output = mirror.append(m.n, m.off, Buffer.from(text(m.b64, MAX_MESSAGE), 'base64'));
+      const lines = Buffer.from(text(m.b64, MAX_MESSAGE), 'base64');
+      const output = mirror.append(m.n, m.off, lines);
+      this.onTimes(m.rec, outputTimes(lines.toString('utf8'), mirror.start()), isRough(mirror.start()));
       // Told once what comes after it is here: until then, every connection
       // finds the same gap again.
       if (s.gaps.get(m.rec) === m.n) {

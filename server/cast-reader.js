@@ -1,6 +1,7 @@
 // Reading a tracked tab's recording (see cast-recorder.js) while it is written.
 import fs from 'node:fs';
 import path from 'node:path';
+import { isRough, openCast, outputTimes, readStart } from './steps.js';
 
 export const castName = (n) => `${String(n).padStart(6, '0')}.cast`;
 
@@ -73,28 +74,41 @@ export async function readRecent(dir, { maxBytes = 65536 } = {}) {
 const MAX_READ = 1024 * 1024;
 
 // Follows a recording from where it is now: read() gives the output since
-// the last call, { bytes, data }. Output faster than it is read is skipped.
+// the last call, { bytes, data, times, rough }, with the moment of each. Output faster than it is read is skipped.
 export class CastTail {
   constructor(dir, { fromStart = false } = {}) {
     this.dir = dir;
     this.number = null;
     this.offset = 0;
     this.fromStart = fromStart;
+    this.start = null; // { number, at } of the file it is in
+  }
+  async _start(number, file) {
+    if (this.start?.number === number) return this.start.at;
+    const fh = await openCast(file);
+    try {
+      this.start = { number, at: await readStart(fh) };
+      return this.start.at;
+    } finally {
+      await fh.close();
+    }
   }
   async read() {
     const files = listCasts(this.dir);
     if (!files.length) {
       this.fromStart = true; // the first file will be all new
-      return { bytes: 0, data: '' };
+      return { bytes: 0, data: '', times: [] };
     }
     if (this.number === null) {
       this.number = this.fromStart ? files[0].number : files.at(-1).number;
       if (!this.fromStart) {
         this.offset = (await fs.promises.stat(files.at(-1).file)).size;
-        return { bytes: 0, data: '' };
+        return { bytes: 0, data: '', times: [] };
       }
     }
     let data = '';
+    const times = [];
+    let rough = false; // they are to the second only
     for (const { number, file } of files) {
       if (number < this.number) continue;
       if (number > this.number) {
@@ -112,11 +126,14 @@ export class CastTail {
       this.offset = start + end;
       let text = buf.toString('utf8', 0, end);
       if (skipped) text = text.slice(text.indexOf('\n') + 1);
+      const began = await this._start(number, file);
+      rough ||= isRough(began);
+      for (const at of outputTimes(text, began)) times.push(at);
       const events = parseEvents(text);
       // A file that says so starts by redrawing the screen: not new output.
       if (start === 0 && /^\{.*"dtmux_redraw":true/.test(text)) events.shift();
       for (const [, kind, d] of events) if (kind === 'o') data += d;
     }
-    return { bytes: Buffer.byteLength(data), data };
+    return { bytes: Buffer.byteLength(data), data, times, rough };
   }
 }

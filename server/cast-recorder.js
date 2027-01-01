@@ -20,14 +20,14 @@ import { StringDecoder } from 'node:string_decoder';
 import { listCasts, castName } from './cast-reader.js';
 
 export const REC_ERROR_OPTION = '@dtmux_rec_error'; // pane option: why nothing is being recorded
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const KEEP_FILES = 8;
+export const MAX_FILE_BYTES = 4 * 1024 * 1024;
+export const KEEP_FILES = 8;
 const FLUSH_MS = 50;
 const RETRY_MS = 5000; // after a failed write (a full disk, say)
 const PAUSE_BYTES = 1024 * 1024; // queued output at which tmux is made to wait
 
 export const REC_PATTERN = /^[\w-]{1,64}\/[\w-]{1,64}$/;
-const parseSize = (text) => {
+export const parseSize = (text) => {
   const m = /^(\d{1,4})x(\d{1,4})\s*$/.exec(String(text ?? ''));
   return m && Number(m[1]) > 0 && Number(m[2]) > 0 ? { cols: Number(m[1]), rows: Number(m[2]) } : null;
 };
@@ -93,7 +93,7 @@ export class CastRecorder {
       this.bytes = 0;
       this.fd = fs.openSync(file, 'wx', 0o600);
       this.number++;
-      this._line({ version: 2, width: this.cols, height: this.rows, timestamp: Math.floor(this.startedAt / 1000), env: { TERM: 'xterm-256color' }, ...(redraw ? { dtmux_redraw: true } : {}) });
+      this._line({ version: 2, width: this.cols, height: this.rows, timestamp: Math.floor(this.startedAt / 1000), dtmux_at: Math.round(this.startedAt), env: { TERM: 'xterm-256color' }, ...(redraw ? { dtmux_redraw: true } : {}) });
       if (redraw) this._line([0, 'o', redraw]);
       this.failedAt = 0;
       this.onError(null);

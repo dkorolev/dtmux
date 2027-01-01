@@ -25,7 +25,8 @@ import { TMUX_BIN, TMUX_SOCKET, tmuxArgs, quote } from './tmux-control.js';
 import { recorderExec } from './locate.js';
 import { CastTail, readRecent, listCasts } from './cast-reader.js';
 import { cleanReport, workOf } from './agent-report.js';
-import { clip, isRepeat } from '../public/tab-history.js';
+import { clip, isRepeat, joinSpans } from '../public/tab-history.js';
+import { Steps, burstsOf, cleanSpan, spansOf } from './steps.js';
 import { REC_PATTERN, REC_ERROR_OPTION } from './cast-recorder.js';
 import { AlertScanner } from './pane-alerts.js';
 import { ID_OPTION } from './saved-windows.js';
@@ -225,6 +226,7 @@ export function addToHistory(history, entry) {
   const last = history.at(-1);
   const refines = last && !last.moment && !entry.moment && !last.event && !entry.event && last.model === 'rules' && last.state === entry.state && entry.at - last.at < REFINE_MS;
   const kept = refines ? history.slice(0, -1) : history;
+  if (refines && entry.span) entry = { ...entry, span: joinSpans(last, entry) };
   const before = kept.at(-1);
   if (before && before.state === entry.state && before.summary === entry.summary && JSON.stringify(before.report) === JSON.stringify(entry.report)) return kept;
   return [...kept, entry].slice(-HISTORY);
@@ -240,9 +242,10 @@ const screenOf = (rec, { command, text }) => hashOf(rec, command, text);
 // And what it was told from, to know it again once the prompt is back.
 const sourceOf = (rec, { text }) => hashOf(rec, sourceText(text));
 // A stored summary as the page gets it.
-function forPage({ at, state, summary, model, moment, rec, report, event }) {
+function forPage({ at, state, summary, model, moment, rec, report, event, span }) {
   const work = workOf(cleanReport(report));
-  return { at, state, summary: clip(summary), model, ...(rec ? { rec } : {}), ...(moment ? { moment } : {}), ...(event ? { event: true } : {}), ...(work ? { report: work } : {}) };
+  const time = cleanSpan(span);
+  return { at, state, summary: clip(summary), model, ...(rec ? { rec } : {}), ...(time ? { span: time } : {}), ...(moment ? { moment } : {}), ...(event ? { event: true } : {}), ...(work ? { report: work } : {}) };
 }
 
 // The page's history of one tab, oldest first. All of it is in the store.
@@ -317,8 +320,8 @@ let running = null;
 export function trackStatus(uid) {
   const t = tabs.get(uid);
   if (!t) return null;
-  const { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report } = t;
-  return { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report };
+  const { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report, step } = t;
+  return { state, summary, updatedAt, model, error, retryAt, history, recording, recordingStarting, recordingError, historyError, dir, command, cwd, lastOutputAt, link, machine, report, step: step ?? null };
 }
 
 // A page made or saw a tracked tab: look at tmux now.
@@ -359,7 +362,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
   };
   const changed = (t) => {
     const latest = t.history.at(-1);
-    const sig = JSON.stringify([t.history.length, latest?.at, latest?.summary, t.report, t.state, t.summary, t.updatedAt, t.model, t.error, t.retryAt, t.recording, t.recordingStarting, t.recordingError, t.historyError, t.dir, t.command, t.cwd, Math.floor((t.lastOutputAt ?? 0) / 5000), t.machine, t.link && { ...t.link, at: Math.floor((t.link.at ?? 0) / 5000) }]);
+    const sig = JSON.stringify([t.step, t.history.map((e) => e.span?.from), t.history.length, latest?.at, latest?.summary, t.report, t.state, t.summary, t.updatedAt, t.model, t.error, t.retryAt, t.recording, t.recordingStarting, t.recordingError, t.historyError, t.dir, t.command, t.cwd, Math.floor((t.lastOutputAt ?? 0) / 5000), t.machine, t.link && { ...t.link, at: Math.floor((t.link.at ?? 0) / 5000) }]);
     if (sig === t.sig) return;
     t.sig = sig;
     trackerEvents.emit('change', t.uid);
@@ -408,6 +411,44 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     t.history = addToHistory(t.history, forPage(entry));
   }
 
+  // What there was of output, for the steps (steps.js).
+  function stepsOf(t, rec) {
+    if (t.steps?.rec !== rec) t.steps = new Steps(rec, t.history.findLast((e) => e.rec === rec && !isGap(e)) ?? null);
+    return t.steps;
+  }
+  const skewOf = (uid) => remotes.get(uid)?.follow?.skew ?? 0;
+
+  // Summaries without a time, from before there were any or from before dtmux
+  // started again, get one from the files. Tried once for each set of them.
+  async function fillSpans(t) {
+    const r = remotes.get(t.uid);
+    if (t.filling || (r && (!r.live || r.catching || t.link?.state !== 'live'))) return;
+    const without = t.history.filter((e) => !e.span && e.rec && !isGap(e));
+    const sig = JSON.stringify(without.map((e) => [e.rec, e.at]));
+    if (!without.length || sig === t.filled) return;
+    t.filled = sig;
+    t.filling = true;
+    try {
+      const found = new Map();
+      for (const rec of new Set(without.map((e) => e.rec))) {
+        const mine = t.history.filter((e) => e.rec === rec && !isGap(e));
+        const skew = skewOf(t.uid);
+        const first = mine.findIndex((e) => !e.span);
+        const bursts = await burstsOf(path.join(RECORDINGS_DIR, t.uid, rec), mine[Math.max(0, first - 1)].at - skew - 60_000);
+        const spans = spansOf(mine, bursts, skew);
+        spans.forEach((span, i) => span && !mine[i].span && found.set(`${rec} ${mine[i].at} ${mine[i].model}`, span));
+      }
+      if (closed || tabs.get(t.uid) !== t) return;
+      t.history = t.history.map((e) => (e.span || !found.has(`${e.rec} ${e.at} ${e.model}`) ? e : { ...e, span: found.get(`${e.rec} ${e.at} ${e.model}`) }));
+      const latest = t.history.findLast((e) => !isGap(e));
+      if (!t.step && latest?.span && latest.state === t.state) t.step = { ...latest.span, rec: latest.rec };
+      if (t.steps?.last && !t.steps.last.span) t.steps.last = t.history.findLast((e) => e.at === t.steps.last.at && e.rec === t.steps.rec) ?? t.steps.last;
+      changed(t);
+    } finally {
+      t.filling = false;
+    }
+  }
+
   function onUpdate(key, update) {
     const t = tabs.get(followed.get(key)?.uid);
     if (!t || closed || !STATES.includes(update?.state)) return;
@@ -418,11 +459,23 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     const at = Number.isFinite(update.updatedAt) ? update.updatedAt : Date.now();
     const model = update.model ? short(update.model, 60) : null;
     const entry = { at, state: update.state, summary: whole, model, rec: key.split('/')[1], ...(update.event ? { event: true } : {}), ...(report ? { report } : {}), ...(update.source ? { source: update.source } : {}) };
+    // When the step that it ends was, by the output of the recording.
+    const steps = stepsOf(t, entry.rec);
+    const skew = skewOf(t.uid);
+    const seen = (Number.isFinite(update.seenAt) ? update.seenAt : at) - skew;
+    const span = cleanSpan(steps.peek(seen) && { ...steps.peek(seen), ...(skew ? { skew } : {}) });
+    if (span) entry.span = span;
     // What came before is told first, although it is known later.
     const r = remotes.get(t.uid);
     const told = Boolean(r && !r.catching && isTold(r, entry));
     if (r?.catching) r.held = [...r.held, entry].slice(-20);
     else if (!told) keep(t, entry, Boolean(r && t.stored?.rec === entry.rec && Number.isFinite(t.stored.seen) && r.frame?.output > t.stored.seen));
+    steps.resting = update.state !== 'working';
+    if (r?.catching || t.stored === entry) steps.advance(seen, entry);
+    else if (!['working', 'unavailable'].includes(update.state) && t.stored?.rec === entry.rec && t.stored.state === entry.state) steps.found(seen);
+    const latest = t.history.at(-1);
+    const known = latest?.rec === entry.rec && latest.state === entry.state && latest.summary === summary ? latest.span : span;
+    t.step = known ? { ...known, rec: entry.rec } : null;
     // Only what the status line shows may have changed: the summary is as old.
     const same = t.state === update.state && t.summary === summary && t.model === model && JSON.stringify(workOf(t.report)) === JSON.stringify(workOf(report));
     Object.assign(t, told ? current(r.told) : { state: update.state, summary, report, updatedAt: same ? (t.updatedAt ?? at) : at, model }, { error: update.error ? short(update.error, 200) : null, retryAt: update.error && Number.isFinite(update.retryAt) ? update.retryAt : null });
@@ -495,6 +548,10 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
         changed(tab);
         if (first || frame.dead) tick(true);
         else if (rec && watcher) guard('activity', () => watcher.activity(key(), { at: Date.now(), bytes: 0, events: [] }));
+      },
+      onTimes(rec, times, rough) {
+        const tab = t();
+        if (tab && rec === r.rec) stepsOf(tab, rec).output(times, rough);
       },
       onOutput(rec, output) {
         const f = followed.get(`${uid}/${rec}`);
@@ -765,14 +822,17 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
     for (const uid of shown) {
       if (seen.has(uid)) continue;
       if (!tabs.has(uid)) tabs.set(uid, newTab(uid, store));
-      Object.assign(tabs.get(uid), { recording: false, recordingStarting: false, recordingError: null, state: 'ended', summary: 'The shell exited.', report: null, error: null, retryAt: null });
+      Object.assign(tabs.get(uid), { recording: false, recordingStarting: false, recordingError: null, step: null, state: 'ended', summary: 'The shell exited.', report: null, error: null, retryAt: null });
     }
     for (const uid of [...tabs.keys()]) if (!shown.has(uid)) tabs.delete(uid);
     // First thing once a tab is there; not started for nobody.
     if ((panes.length || remotes.size) && !watcher && createWatcher) watcher = guard('create', () => createWatcher({ onUpdate, log, journal, now: Date.now })) ?? null;
     if (watcher) guard('sync', () => watcher.sync(panes));
     void store.flush(); // what could not be written before
-    for (const uid of shown) changed(tabs.get(uid));
+    for (const uid of shown) {
+      changed(tabs.get(uid));
+      void fillSpans(tabs.get(uid)).catch((err) => journal('tracker.steps.error', { error: errorInfo(err) }));
+    }
     if (Date.now() - prunedAt >= pruneEvery) {
       prunedAt = Date.now();
       const removed = await prune(new Set([...keys, ...[...remotes].map(([uid, r]) => `${uid}/${r.rec}`)]));
@@ -794,6 +854,7 @@ export function startTracker({ createWatcher, log = () => {}, pruneEvery = PRUNE
       const t = tabs.get(f.uid);
       if (t) {
         t.lastOutputAt = at;
+        stepsOf(t, key.split('/')[1]).output(got.times, got.rough);
         changed(t);
       }
       if (watcher) guard('activity', () => watcher.activity(key, { at, bytes: got.bytes, events: f.scanner.feed(got.data) }));

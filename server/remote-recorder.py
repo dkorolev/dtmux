@@ -277,7 +277,7 @@ class Recorder:
         name = os.path.join(self.dir, '%06d.cast' % self.number)
         self.fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         self.started, self.last, self.bytes = at, 0.0, 0
-        header = {'version': 2, 'width': self.cols, 'height': self.rows, 'timestamp': int(at), 'env': {'TERM': 'xterm-256color'}}
+        header = {'version': 2, 'width': self.cols, 'height': self.rows, 'timestamp': int(at), 'dtmux_at': int(at * 1000), 'env': {'TERM': 'xterm-256color'}}
         if redraw:
             header['dtmux_redraw'] = True
         try:

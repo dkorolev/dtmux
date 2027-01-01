@@ -405,6 +405,13 @@ look them up anywhere else, and leaves out what is not on the screen. The line
 **Earlier** folds repeated summaries into one row with a count. Open the row for
 its other wordings and details.
 
+Each summary says how long its step took, under its time and next to the state.
+A step is measured by the recording, from its first output to its last, so the
+time you took to answer is no part of it. While the tab is working the time
+counts up. A time with `~` in front was worked out from the recording later,
+for a summary from before dtmux was restarted. Where the output is no longer
+there, no time is shown.
+
 When a tool that Claude Code called waits for you in a window of its own, the
 tab reads as waiting and says where and for what, for as long as that call is
 out. A recap that Claude Code shows by itself after a pause, the commands an
@@ -679,6 +686,7 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `public/tab-history.js`    | folds repeated summaries                             |
 | `public/inline-code.js`    | shows commands and output in a summary as code       |
 | `server/agent-exit.js`     | tells how a coding agent's session ended             |
+| `server/steps.js`          | measures each step by the output of the recording    |
 | `server/soft-wraps.js`     | finds the rows that the terminal broke               |
 | `server/screen-text.js`    | leaves out what on an agent's screen is no news      |
 | `server/opencode-screen.js`| reads what `opencode run` left on the screen         |
