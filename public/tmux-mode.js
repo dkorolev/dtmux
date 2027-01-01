@@ -184,6 +184,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         });
       }
       retry = null;
+      views.reconnected();
       canRestart = true; // "+" waits for hello: an idle page has no session yet
       toolbar.setStatus('connected', 'ok');
       flushClientLogs();
@@ -255,6 +256,9 @@ export function startTmuxMode({ container, toolbar, params }) {
           renderTabs();
           break;
         }
+        case 'tab-view':
+          views.done(msg);
+          break;
         case 'tab-switch':
           tabDebug.progress(msg);
           break;
@@ -657,6 +661,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     setTimeout(() => el.remove(), POPUP_MS);
   }
 
+  let heldViews = null; // a view that waits for what is being sent
   function applyState(state) {
     if (liveWindows.length > 0 && (!Array.isArray(state.windows) || state.windows.length === 0)) {
       reportClientLog('tabs-dropped', {
@@ -665,6 +670,16 @@ export function startTmuxMode({ container, toolbar, params }) {
     }
     lastState = state;
     const { windows, panes: list } = state;
+    const { changed, tell, held } = views.take(windows, control.sending);
+    tell.forEach(send);
+    clearTimeout(heldViews);
+    if (held) heldViews = setTimeout(() => haveState && applyState(lastState), 300);
+    // The keyboard stays with the tab in front if it was there. It does not go to a
+    // terminal, where it could be in the middle of a sentence for something else.
+    const front = windows.find((w) => w.active);
+    const flipped = front?.id === activeWindow && changed.has(front.uid);
+    let mine = flipped && windowEls.get(front.id)?.contains(document.activeElement);
+    for (const uid of changed) if (views.of(uid) === 'split' && control.leave(uid)) mine = flipped;
     const liveIds = new Set(windows.map((w) => w.id));
     for (const [id, el] of windowEls) {
       if (!liveIds.has(id)) {
@@ -710,6 +725,10 @@ export function startTmuxMode({ container, toolbar, params }) {
     haveState = true;
     renderSummaries();
     sizeWindows();
+    if (flipped) {
+      setPrefixArmed(false);
+      if (mine && viewOf(front) !== 'terminal') focusActive();
+    }
     stage.classList.remove('stale');
     renderTabs();
     // Popups of the tab left behind go with it.
@@ -855,7 +874,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   function setView(uid, view, { focus = true } = {}) {
     const w = liveWindows.find((x) => x.uid === uid);
     if (!w?.tracked) return;
-    views.set(uid, view);
+    send(views.ask(w, view));
     if (!w.active) requestTabSwitch(w.id, 'summary');
     setPrefixArmed(false);
     renderSummaries();

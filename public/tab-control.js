@@ -748,5 +748,14 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
   globalThis.document?.addEventListener?.('visibilitychange', () => {
     if (document.visibilityState === 'hidden') for (const form of forms) form.quiet();
   });
-  return { menuItems, ask, onMessage, sync, refresh, suspend, close, inline, isOpen: () => Boolean(current) };
+  // Its view is changed from elsewhere. Not while something is going out: that
+  // would stop it half-way. The dialog of a tab that gets a field of its own closes,
+  // and what is typed in it goes there.
+  const sending = (uid) => [...forms].some((form) => form.uid === uid && form.sending());
+  function leave(uid) {
+    if (current?.form.uid !== uid) return false;
+    close();
+    return true;
+  }
+  return { sending, leave, menuItems, ask, onMessage, sync, refresh, suspend, close, inline, isOpen: () => Boolean(current) };
 }

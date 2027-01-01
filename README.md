@@ -408,7 +408,8 @@ The terminal in a split view is for looking. You can scroll it, select text and
 copy it with Cmd+C. What you type, dictate or paste goes to the instruction. To
 type in the terminal itself, click **Show terminal**. A click on the tab's header
 then flips between the terminal and the split view, until you choose **Show
-summary**. The page remembers the view of each tab when you reload it.
+summary**. dtmux keeps the view of each tab while the tab is open, and
+[`dtmux tab view`](#tabs-from-the-terminal) changes it too.
 
 The instruction works as described in
 [Ask a model to draft input](#ask-a-model-to-draft-input).
@@ -540,6 +541,38 @@ closing or forgetting a tab keeps them too. Only your user account can read
 them. Delete a tab's folder yourself if you no longer want its history. If a
 summary cannot be written, the summary view says so, dtmux tries again, and the
 recording goes on.
+
+### Tabs from the terminal
+
+These commands work on the open tabs from any terminal on this computer. They do
+not open or take over a page, and they bring no tab to the front.
+
+```bash
+dtmux tabs                          # the open tabs, their terminals and IDs
+dtmux tab status @3                 # what each terminal of a tab is doing
+dtmux tab screen %5                 # the text of one terminal, secrets masked
+dtmux tab view @3 split             # or terminal, or summary
+dtmux tab ask @3 "run the tests"    # a preview, and then your yes
+dtmux tab send @3 "make test"       # the same for one exact line
+```
+
+A tab is named by its `@` number, by the `%` number of a terminal in it, by its
+dtmux ID or the first four or more characters of that, or by its exact name. A dot
+is the terminal that the command runs in. If a name fits more than one tab, nothing
+is done and the command lists them. `dtmux tabs` and `dtmux tab status` take
+`--json`.
+
+`dtmux tab view` works for tracked tabs, also with no page open. An open page
+follows within about a second. What you typed as an instruction stays, and a line
+that was already previewed has to be previewed again. If text is being sent just
+then, the page waits until that is done.
+
+`ask` and `send` need a tracked tab on this computer with a single terminal. They
+show the tab, the program and exactly what would be typed or pressed, and ask you.
+Only `y` or `yes` goes on. If the tab changed meanwhile, nothing is typed. With
+`--preview`, or when there is no terminal to answer in, they only show the preview,
+and in a pipe they mask what looks like a secret. `ask` uses the local model
+described in [Ask a model to draft input](#ask-a-model-to-draft-input).
 
 ### Read summaries over MCP
 
@@ -937,6 +970,8 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/tracker.js`        | starts and follows recordings and tells the watcher  |
 | `server/summary-store.js`  | appends every summary of a tracked tab, for good     |
 | `server/mcp.js`            | `dtmux mcp`, stored summaries for an MCP client      |
+| `server/tab-commands.js`   | `dtmux tabs` and `dtmux tab`, tabs from a terminal   |
+| `server/tab-view.js`       | which view a tracked tab shows, kept in tmux         |
 | `server/mcp-control.js`    | `dtmux mcp --control`, one tab to read and operate   |
 | `server/cast-recorder.js`  | writes a tracked tab's output as asciicast files     |
 | `server/cast-reader.js`    | reads those files while they are written             |

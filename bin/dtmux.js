@@ -7,6 +7,7 @@
 //                     (--full: save the windows and end tmux too)
 //   dtmux status      say whether it is running, and where
 //   dtmux config      validate ~/.dtmux.yaml and print the effective config
+//   dtmux tabs        list the open tabs; dtmux tab … reads and operates one
 //   dtmux mcp         serve tracked tabs' summaries to an MCP client over stdio
 //   dtmux mcp --control <tab ID>  one tab, to read and to type into, too
 //   dtmux shell-integration zsh|bash   lines for the shell's rc file
@@ -254,7 +255,7 @@ function showConfig() {
 const restartLine = isSea()
   ? 'start this binary again; tmux, its windows and shells keep running'
   : 'run the code on disk now; tmux, its windows and shells keep running';
-const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | mcp | shell-integration zsh|bash]
+const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | tabs | tab … | mcp | shell-integration zsh|bash]
 
   start    start the daemon unless it is running (the default)
   restart  ${restartLine}
@@ -263,6 +264,9 @@ const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | c
   status   is it running, and on which port
   forget-saved <id> [session]  remove a saved tab without taking over the browser session
   config   validate ${CONFIG_PATH} and print the effective config
+  tabs     list the open tabs, their terminals and IDs (--json)
+  tab status|screen|view|ask|send  read one tab, change its view, or type into
+           it after your yes (dtmux tab --help)
   mcp      serve the summaries of tracked tabs, read-only, to an MCP client
            over stdin and stdout; works with the daemon stopped
   mcp --control <tab ID>  let an MCP client read and operate this one open
@@ -280,7 +284,11 @@ async function cli() {
   else if (cmd === 'restart' && (args.length === 0 || (args.length === 1 && args[0] === '--full'))) await restart(args[0] === '--full');
   else if (cmd === 'shell-integration' && args.length === 1 && SHELLS[args[0]]) process.stdout.write(SHELLS[args[0]]);
   else if (cmd === 'forget-saved' && (args.length === 1 || args.length === 2)) await forgetSaved(...args);
-  else if (cmd === 'mcp' && args[0] === '--control') {
+  else if (cmd === 'tabs' || cmd === 'tab') {
+    process.stdout.on('error', () => process.exit(1)); // such as "| head"
+    const { tabCommand } = await import('../server/tab-commands.js');
+    process.exitCode = await tabCommand(cmd === 'tabs' ? ['tabs', ...args] : args);
+  } else if (cmd === 'mcp' && args[0] === '--control') {
     if (args.length !== 2 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(args[1])) die('--control needs the ID of one tracked tab. "Copy dtmux ID" in the menu of the tab has it.', 2);
     await mcp(args[1]);
   } else if (!commands[cmd] || args.length) die(`unknown command "${process.argv.slice(2).join(' ')}"\n${USAGE}`, 2);
