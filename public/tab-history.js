@@ -59,6 +59,14 @@ export function isRepeat(recent, entry) {
   return false;
 }
 
+// Two summaries become one: is their time one, too? Only while the same went on.
+// `a` came first. Another run of the same command has a time of its own.
+export function joinSpans(a, b) {
+  if (!a?.span || !b?.span || a.rec !== b.rec) return b?.span;
+  const goesOn = b.span.from <= a.span.to || (a.state === 'working' && b.state === 'working');
+  return goesOn ? { ...b.span, from: Math.min(a.span.from, b.span.from), to: Math.max(a.span.to, b.span.to), ...(a.span.about ? { about: true } : {}) } : b.span;
+}
+
 // Summaries, oldest first -> what to list, newest first:
 // [{ ...entry, count, variants: [entry] }]. `current` is shown elsewhere.
 export function groupHistory(history, current = null) {
@@ -85,7 +93,8 @@ export function groupHistory(history, current = null) {
     const variants = [...into.variants.filter((v) => !sameWords(v, e)), e];
     const report = covers(e, into) ? e.report : into.report; // the one that says more
     const summary = isFragment(e, into, plain(e.summary), plain(into.summary)) ? into.summary : e.summary; // the whole thought
-    Object.assign(into, e, { report, summary, first: into.first, count: into.count + 1, variants });
+    const span = last.get(into) === n - 1 || !e.span ? joinSpans(into, e) : e.span;
+    Object.assign(into, e, { span, report, summary, first: into.first, count: into.count + 1, variants });
     last.set(into, n);
   }
   // One that was seen again since is as new as that.

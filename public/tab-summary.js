@@ -3,6 +3,7 @@
 // Everything shown comes from a terminal or a model, so it is only ever text,
 // with commands and their output set as code (see inline-code.js).
 import { putText } from './inline-code.js';
+import { durationText, elapsedOf } from './step-time.js';
 import { groupHistory } from './tab-history.js';
 
 const STATE_WORDS = {
@@ -184,6 +185,22 @@ function arrange(parent, wanted) {
   wanted.forEach((e, i) => parent.children[i] !== e && parent.insertBefore(e, parent.children[i] ?? null));
 }
 
+// How long a step took, from its first output to its last. `about`: worked out
+// from the files later. `running`: it goes on, and tick() counts.
+export const tookText = (span, running = false, now = Date.now()) => (span ? `${span.about ? '~' : ''}${durationText(elapsedOf(span, running, now))}` : '');
+function makeElapsed() {
+  const chip = el('span', 'took');
+  let shown = [null, false];
+  const show = () => {
+    const [span, running] = shown;
+    put(chip, tookText(span, running));
+    chip.hidden = !span;
+    const said = span ? `${running ? 'Going on for' : 'Took'} ${span.about ? 'about ' : ''}${durationText(elapsedOf(span, running))}, from output to output` : '';
+    chip.setAttribute('aria-label', said);
+  };
+  return { el: chip, tick: () => shown[1] && show(), set: (span, running = false) => ((shown = [span ?? null, running]), show()) };
+}
+
 // Fixed rules say a command and its output in set phrases, without backticks.
 const byRules = (e) => ({ rules: e?.model === 'rules' });
 
@@ -193,6 +210,9 @@ const DETAIL = { done: 'Done', decisions: 'Decision', open: 'Still open' };
 function historyRow({ first, state }) {
   const li = el('li');
   const time = makeTime('At');
+  const elapsed = makeElapsed();
+  const when = el('span', 'times');
+  when.append(time.el, elapsed.el);
   const what = el('span', 'state', stateWord(state));
   what.dataset.state = state;
   const body = el('div', 'said');
@@ -202,13 +222,14 @@ function historyRow({ first, state }) {
   const others = el('ul');
   more.append(count, others);
   body.append(text, more);
-  li.append(time.el, what, body);
+  li.append(when, what, body);
   let shown = null;
   return {
     el: li,
     is: (h) => h.first === first && h.state === state,
     update(h) {
       time.set(h.at);
+      elapsed.set(h.span);
       putText(text, h.summary, byRules(h));
       const details = [...Object.keys(DETAIL).flatMap((k) => (h.report?.[k] ?? []).map((line) => [`${DETAIL[k]}: ${line}`])), ...h.variants.map((v) => [v.summary, byRules(v)])];
       more.hidden = h.count < 2 && !details.length;
@@ -233,7 +254,8 @@ export function makeTabSummary({ onTerminal, onMenu }) {
   box.setAttribute('aria-label', 'Tab summary');
   const card = el('div', 'card');
   const clock = el('time', 'clock');
-  const tick = () => put(clock, clockText());
+  const elapsed = makeElapsed();
+  const tick = () => (put(clock, clockText()), elapsed.tick());
   const head = el('div', 'head');
   const state = el('span', 'state');
   const name = el('strong');
@@ -248,7 +270,7 @@ export function makeTabSummary({ onTerminal, onMenu }) {
   });
   const buttons = el('span', 'buttons');
   buttons.append(back, more);
-  head.append(state, name, buttons);
+  head.append(state, elapsed.el, name, buttons);
   const summary = el('p', 'summary');
   summary.setAttribute('aria-live', 'polite');
   const report = el('dl', 'report');
@@ -295,6 +317,7 @@ export function makeTabSummary({ onTerminal, onMenu }) {
     const keepPlace = holdPlace();
     tick();
     const s = status?.state ?? 'starting';
+    elapsed.set(status?.summary ? status.step : null, s === 'working' && Boolean(status?.recording) && !isStale(status));
     const look = isStale(status) ? 'unavailable' : s;
     if (state.dataset.state !== look) state.dataset.state = look;
     const at = MACHINE_WORDS[status?.machine?.state] ?? 'Not connected';

@@ -155,3 +155,19 @@ test('the recording folder is not on the summary, and More opens the menu of the
   buttons[1].fire('click');
   assert.deepEqual(asked, [[3, 4]]);
 });
+
+test('a step says how long it took, and the one that goes on counts', (t) => {
+  const v = view(t);
+  const took = () => v.el.all((e) => e.classList.contains('took')).map((e) => [e.textContent, e.hidden]);
+  const step = { from: NOW - 130_000, to: NOW - 5000, rec: 'r' };
+  v.update('tab', status([{ ...entry(600, 'Built it.', 'idle'), span: { from: NOW - 700_000, to: NOW - 610_000, about: true } }, entry(300, 'Unknown.', 'idle')], { step }));
+  assert.deepEqual(took(), [['2m 10s', false], ['', true], ['~1m 30s', false]]);
+  t.mock.timers.setTime(NOW + 5000);
+  v.tick();
+  assert.equal(took()[0][0], '2m 15s');
+  // At rest it is as long as its output was.
+  v.update('tab', status([], { state: 'idle', step }));
+  assert.deepEqual(took(), [['2m 05s', false]]);
+  v.update('tab', status([], { state: 'idle' }));
+  assert.deepEqual(took(), [['', true]]);
+});

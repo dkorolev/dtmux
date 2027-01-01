@@ -660,7 +660,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
     // Which frame it is about, for a pane that says so with each.
     const source = update.source ?? about?.source;
     tab.last = source ? { ...update, source } : update;
-    onUpdate(tab.pane.key, { ...tab.last, updatedAt: now() });
+    onUpdate(tab.pane.key, { ...tab.last, updatedAt: now(), seenAt: tab.sample?.seenAt ?? now() });
   }
 
   function publishRules(tab) {
@@ -681,7 +681,7 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       let frame = tab.pane.dead ? { text: '' } : await tab.pane.capture({ lines: 20 });
       if (tab.cancel.signal.aborted || version !== tab.version) return;
       if (frame.wraps && agentOf(frame.command || tab.pane.command || '')) frame = inOnePiece(frame);
-      const sample = { ...observe(tab, frame), source: frame.source };
+      const sample = { ...observe(tab, frame), source: frame.source, seenAt: Number.isFinite(frame.at) ? frame.at : now() };
       const prev = tab.sample;
       const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;
       if (same && matter(prev) === matter(sample)) {

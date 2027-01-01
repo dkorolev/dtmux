@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { castName, listCasts } from './cast-reader.js';
+import { castStart } from './steps.js';
 
 export const KEEP_MIRRORED = 16; // files, as many as the machine keeps
 const MAX_FILE = 8 * 1024 * 1024; // a file is closed there at about 4 MiB
@@ -71,6 +72,22 @@ export class Mirror {
   // What to tell the machine, to go on from.
   position() {
     return { n: this.n, off: this.off, seq: this.seq, ...(this.off ? { tail: this.tail } : {}) };
+  }
+
+  // When the file it is in began, on the machine's clock, or null.
+  start() {
+    if (this.began?.n === this.n) return this.began.at;
+    let at = null;
+    const fd = fs.openSync(path.join(this.dir, castName(this.n)), O_NOFOLLOW);
+    try {
+      const buf = Buffer.alloc(4096);
+      const head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+      at = castStart(JSON.parse(head.slice(0, head.indexOf('\n'))));
+    } catch {} finally {
+      fs.closeSync(fd);
+    }
+    this.began = { n: this.n, at };
+    return at;
   }
 
   // Returns the output in what was added.

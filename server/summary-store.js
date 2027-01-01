@@ -1,6 +1,6 @@
 // Every summary of every tracked tab, kept for good.
 //
-//   ~/.dtmux/recordings/<dtmux ID>/summaries.jsonl  { at, state, summary, model, rec?, event?, report?, moment?, screen?, seen?, source? }
+//   ~/.dtmux/recordings/<dtmux ID>/summaries.jsonl  { at, state, summary, model, rec?, event?, report?, span?, moment?, screen?, seen?, source? }
 //
 // The daemon appends and nothing rewrites or deletes: not a rotated or pruned
 // recording, not a closed or forgotten tab. `model` is "rules" or the model
@@ -8,6 +8,7 @@
 // `moment` numbers what a remote machine noted, `screen` is a hash of it
 // and `seen` its time, in ms on that machine's clock.
 // `source` is a hash of what a summary of it was told from live.
+// `span` is when the step was, { from, to } in ms, see steps.js.
 import fs from 'node:fs';
 import path from 'node:path';
 

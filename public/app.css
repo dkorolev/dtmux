@@ -1555,10 +1555,20 @@ body {
   border-top: 1px solid var(--bar-border);
   line-height: 1.4;
 }
-.tab-summary li time {
+.tab-summary li .times {
+  display: flex;
   flex: none;
+  flex-direction: column;
+  align-items: flex-start;
   align-self: flex-start;
   line-height: 1.6;
+}
+/* How long a step took. */
+.tab-summary .took {
+  color: #999;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .tab-summary li > .state {
   min-width: 8em;

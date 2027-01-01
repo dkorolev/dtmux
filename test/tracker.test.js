@@ -69,7 +69,7 @@ test('recordings rotate, stay bounded, and each later file starts with the scree
   const dir = path.join(tmp('rot-'), 'a');
   const r = new CastRecorder({ dir, cols: 80, rows: 24, maxBytes: 2000, keep: 3, snapshot: async () => 'SCREEN' });
   const tail = new CastTail(dir);
-  assert.deepEqual(await tail.read(), { bytes: 0, data: '' });
+  assert.deepEqual(await tail.read(), { bytes: 0, data: '', times: [] });
   let seen = '';
   for (let i = 0; i < 40; i++) {
     r.write(Buffer.from(`${i}:`.padEnd(400, 'x')));
@@ -474,6 +474,42 @@ test('a tracked tab is recorded from its first byte, with no page or daemon, thr
     await new Promise((r) => setTimeout(r, 50));
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    killTmux();
+  }
+});
+
+test('steps are measured as they happen, also the first after dtmux started again', { skip: !hasTmux, timeout: 60000 }, async () => {
+  killTmux();
+  const { createPaneWatcher } = await import('../server/pane-watcher.js');
+  const start = () => startTracker({ createWatcher: (options) => createPaneWatcher({ ...options, model: 'off' }) });
+  tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'st', '-x', '80', '-y', '24', 'sleep 0.3; PS1="vm$ " exec /bin/sh');
+  tmux('set-option', '-w', '-t', 'st', '@dtmux_id', 'steps-uid', ';', 'set-option', '-w', '-t', 'st', '@dtmux_tracked', '1', ';', 'set-option', '-p', '-t', 'st', '@dtmux_rec', 'steps-uid/0-1');
+  let tracker = start();
+  const run = async (word) => {
+    tmux('send-keys', '-t', 'st', `echo ${word} started; sleep 2; echo ${word} 7 passed`, 'Enter');
+    return until(word, () => { const t = trackStatus('steps-uid'); return t.state === 'idle' && t.summary.includes(`${word} 7 passed`) && t; }, 20000);
+  };
+  const lasts = (span) => assert.ok(span.to - span.from >= 1900 && span.to - span.from < 6000 && !span.about, JSON.stringify(span));
+  const stored = () => fs.readFileSync(path.join(RECORDINGS_DIR, 'steps-uid', 'summaries.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  try {
+    await until('a recording', () => trackStatus('steps-uid')?.recording);
+    const first = await run('alpha');
+    lasts(first.step);
+    assert.deepEqual(first.history.at(-1).span, { from: first.step.from, to: first.step.to });
+    await tracker.close();
+    tracker = start();
+    await until('the same prompt', () => trackStatus('steps-uid')?.state === 'idle' && trackStatus('steps-uid').command);
+    await new Promise((r) => setTimeout(r, 3000)); // what dtmux finds is what it had
+    const before = stored().length;
+    const t = await run('beta');
+    lasts(t.step);
+    const kept = await until('it is stored', () => stored().findLast((e) => e.summary.includes('beta 7 passed')));
+    lasts(kept.span);
+    const since = stored().slice(before);
+    assert.ok(since.length && since.every((e) => e.span && !e.span.about), `each one since is measured, the first as well: ${JSON.stringify(since)}`);
+    assert.ok(t.history.findLast((e) => e.summary.includes('alpha 7 passed')).span, 'the one from before is still known');
+  } finally {
+    await tracker.close();
     killTmux();
   }
 });
