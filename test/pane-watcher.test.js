@@ -601,6 +601,37 @@ test('distinct outcomes of one command stay, the same progress is one, and all i
   assert.deepEqual(few.map((e) => e.seq), few.map((e) => e.seq).sort((a, b) => a - b));
 });
 
+test('different results under the same header all stay, and a count that goes up is one', async (t) => {
+  const HEADER = 'Linux release build for Alpine, working directory /repo/artifacts\nTest suite running here with packages installed on the worker\nCI tools ready. Server build in progress.\n';
+  const { watcher } = watch(t);
+  const told = async (lines, before = HEADER) => {
+    const list = [];
+    await watcher.summarizePast(lines.map((line, i) => moment(i + 1, before + line)), (e) => list.push(e), { signal: new AbortController().signal });
+    return list;
+  };
+  for (const before of [HEADER, '', HEADER.replace('progress.', 'progress, 12% so far.')])
+    for (const results of [
+      ['17 tests passed', 'Report published', 'Deploy complete'],
+      ['Unit tests passed', 'Integration tests passed', 'Release staged'],
+      ['Frontend deploy to production complete', 'Backend deploy to production complete'],
+      ['Building 20/20 pages', 'All pages are ready'],
+    ]) {
+      const list = await told(results, before);
+      assert.deepEqual(list.map((e) => e.seq), results.map((_, i) => i + 1), results.join());
+      results.forEach((line, i) => assert.ok(list[i].summary.includes(line) && list[i].model === 'rules', list[i].summary));
+      // One under the other, as a log has them.
+      assert.deepEqual((await told(results.map((_, i) => results.slice(0, i + 1).join('\n')), before)).map((e) => e.seq), results.map((_, i) => i + 1));
+    }
+  // A result that is cleared away is not lost with it.
+  assert.deepEqual((await told(['17 tests passed', ''])).map((e) => e.seq), [1, 2]);
+  const counts = ['Building 3/20 pages', 'Building 14/20 pages', 'Building 20/20 pages'];
+  for (const before of [HEADER, '']) {
+    assert.deepEqual((await told(counts, before)).map((e) => e.seq), [3]);
+    assert.deepEqual((await told(counts.map((_, i) => counts.slice(0, i + 1).join('\n')), before)).map((e) => e.seq), [3]);
+  }
+  assert.ok((await told(Array.from({ length: 120 }, (_, i) => `Module ${String.fromCharCode(97 + (i % 26)).repeat(3 + Math.floor(i / 26))} published`))).length <= MAX_PAST);
+});
+
 test('with the model off, the past is told in order and says what ran', async () => {
   const watcher = createPaneWatcher({ onUpdate() {}, model: 'off' });
   const told = [];

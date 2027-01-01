@@ -280,10 +280,19 @@ function wording(sample) {
   return concise([start, said && `Last output: ${said}`].filter(Boolean).join(' ') || rules.summary);
 }
 
-// The same thing further along, "4/17" and then "9/17", and not another.
+// The same thing further along, "4/17" and then "9/17", and not another. Only
+// what changed counts: a header that stays says nothing, nor does a number. A
+// result is another one as soon as a word in it is.
+const OUTCOME = /\b(?:passed|failed|finished|completed?|succeeded|done|ready|live|staged|deployed|published|released|uploaded|merged|installed|created|saved|sent|built)\b/i;
 function progress(a, b) {
-  const words = (text) => new Set(text.split('\n').slice(-4).join(' ').toLowerCase().match(/\p{L}{2,}/gu) ?? []);
-  const [x, y] = [words(a), words(b)];
+  const wordsOf = (line) => line.toLowerCase().match(/\p{L}{2,}/gu)?.join(' ') ?? '';
+  const [was, is] = [a, b].map((text) => text.split('\n').map(wordsOf).filter(Boolean));
+  const gone = was.filter((line) => !is.includes(line));
+  const come = is.filter((line) => !was.includes(line));
+  if ([...gone, ...come].some((line) => OUTCOME.test(line))) return false;
+  if (!come.length) return true;
+  const words = (lines) => new Set(lines.join(' ').split(' '));
+  const [x, y] = [words(gone.length ? gone : was.slice(-1)), words(come)];
   const both = [...x].filter((word) => y.has(word)).length;
   return both >= 0.7 * Math.max(x.size, y.size);
 }
