@@ -487,7 +487,7 @@ test('steps are measured as they happen, also the first after dtmux started agai
   let tracker = start();
   const run = async (word) => {
     tmux('send-keys', '-t', 'st', `echo ${word} started; sleep 2; echo ${word} 7 passed`, 'Enter');
-    return until(word, () => { const t = trackStatus('steps-uid'); return t.state === 'idle' && t.summary.includes(`${word} 7 passed`) && t; }, 20000);
+    return until(word, () => { const t = trackStatus('steps-uid'); return t.state === 'idle' && t.summary.includes(`${word} started. ${word} 7 passed`) && t; }, 20000); // not the line as it was typed
   };
   const lasts = (span) => assert.ok(span.to - span.from >= 1900 && span.to - span.from < 6000 && !span.about, JSON.stringify(span));
   const stored = () => fs.readFileSync(path.join(RECORDINGS_DIR, 'steps-uid', 'summaries.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -503,11 +503,11 @@ test('steps are measured as they happen, also the first after dtmux started agai
     const before = stored().length;
     const t = await run('beta');
     lasts(t.step);
-    const kept = await until('it is stored', () => stored().findLast((e) => e.summary.includes('beta 7 passed')));
+    const kept = await until('it is stored', () => stored().findLast((e) => e.summary.includes('beta started. beta 7 passed')));
     lasts(kept.span);
     const since = stored().slice(before);
     assert.ok(since.length && since.every((e) => e.span && !e.span.about), `each one since is measured, the first as well: ${JSON.stringify(since)}`);
-    assert.ok(t.history.findLast((e) => e.summary.includes('alpha 7 passed')).span, 'the one from before is still known');
+    assert.ok(t.history.findLast((e) => e.summary.includes('alpha started. alpha 7 passed')).span, 'the one from before is still known');
   } finally {
     await tracker.close();
     killTmux();

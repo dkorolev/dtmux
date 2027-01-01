@@ -568,8 +568,25 @@ itself.
 A draft is one line of up to 2048 characters. Editing the request or switching
 tabs discards the draft. If the program in the tab changes, preview again.
 
-The model receives your request and the kind of program that will get the
-input. It does not receive terminal contents or summaries.
+A message to a coding agent keeps your wording. Only an opening such as "Ask it
+to" is removed. If the model changes anything else, the preview uses your own
+words and says so.
+
+When you click **Preview**, the local model receives your request, the kind of
+program that will get the input, and the recent text of this terminal. That is
+the screen and up to 30 lines above it, cut to the latest 40 lines and about
+3,000 bytes. You can ask about what is on the screen, such as "show the failing
+file". dtmux masks session IDs and common forms of passwords, tokens and keys
+first, but it cannot recognize every secret. The text is not stored, logged or
+shown in the preview, and it never includes other tabs or summaries.
+
+To return to a coding agent that you left, type "resume the coding agent",
+"resume Claude" or "resume Codex" at the shell prompt. dtmux takes the session
+from the line that the agent printed as it left and drafts a plain command such
+as `claude --resume <session>`. No model is needed. Launch flags on that line
+are not repeated, so add those that you want in the preview. If the tab does not
+show a session, naming Claude or Codex drafts the command that lists its
+sessions. dtmux never guesses one.
 
 ## Popups
 

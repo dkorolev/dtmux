@@ -12,6 +12,13 @@ export function controlProblem(tab, panes, status) {
 
 // Independent of the summary view. Editing the request invalidates its draft;
 // editing the preview changes exactly what the button will paste.
+// Where the line in the preview is from.
+export function origin({ model, resume }) {
+  if (resume === 'session') return 'resumes the session named in this tab';
+  if (resume === 'list') return 'lists the sessions to choose from, because this tab names none';
+  return model ? `drafted by ${model}` : 'your own words, because the model changed them';
+}
+
 export function makeTabControl({ send, focus, notice, statusOf = () => null }) {
   let current;
   let sequence = 0;
@@ -113,7 +120,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null }) {
       id = ticket = null;
       reviewing = false;
       status.textContent = '';
-      what.textContent = 'A local model drafts one line for you to review. Nothing is sent yet.';
+      what.textContent = 'A local model gets your instruction and the recent text of this terminal, and drafts one line for you to review. Nothing is sent yet.';
       preview.label.hidden = submit.hidden = true;
       generate.hidden = false;
       generate.disabled = !request.input.value.trim();
@@ -141,7 +148,7 @@ export function makeTabControl({ send, focus, notice, statusOf = () => null }) {
         return;
       }
       ticket = msg.ticket;
-      preview.name.textContent = `${msg.agent ? 'Message to' : 'Command for'} ${msg.program} · ${msg.model ? `drafted by ${msg.model}` : 'your own words, because the model changed them'}`;
+      preview.name.textContent = `${msg.agent ? 'Message to' : 'Command for'} ${msg.program} · ${origin(msg)}`;
       reviewing = true;
       showName();
       preview.input.value = msg.input;
