@@ -103,6 +103,8 @@ export function ownSecrets(env = process.env, argv = process.argv.slice(2)) {
   });
   return [...found].sort((a, b) => b.length - a.length);
 }
+const GIVEN = /\b[\w-]*(?:token|password|passwd|passphrase|secret|api[_-]?key)[\w-]*["']? *[:=] *["']?([^\s"']{8,})/gi;
+export const givenSecrets = (text) => [...text.matchAll(GIVEN)].map((m) => m[1]).filter((v) => !/^\[?redacted\]?$|^[$<{(]/.test(v));
 let known = null;
 const mine = () => (known ??= ownSecrets());
 const PROSE = /\b((?:password|passphrase|passcode|pin|secret|token|api key)\s+(?:is|was)\s+)(?!(?:not|in|on|at|the|an?|set|unset|wrong|right|correct|incorrect|invalid|valid|expired|required|missing|empty|too|now|still|needed|stored|saved|hidden|redacted)\b)[^\s.,;]{6,}/gi;
@@ -111,7 +113,9 @@ const PROSE = /\b((?:password|passphrase|passcode|pin|secret|token|api key)\s+(?
 // Raw recordings are private files and must remain faithful to the screen.
 export function clean(text, own = mine()) {
   let plain = stripVTControlCharacters(text);
-  for (const value of own) plain = plain.split(value).join('[redacted]');
+  // What the text itself gives to a name like a secret's, "export API_KEY=…",
+  // is one wherever else it is printed.
+  for (const value of [...own, ...givenSecrets(plain)].sort((x, y) => y.length - x.length)) plain = plain.split(value).join('[redacted]');
   return plain
     .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\b(?:Bearer +|[\w-]*(?:token|password|passwd|secret|api[_-]?key)["']? *[:=] *)[^\n]+/gi, '[redacted]')
@@ -203,12 +207,13 @@ async function inventory(tag, port, autoStart, signal) {
 }
 
 // One answer of the local model, as the JSON that `format` describes.
-export async function requestLocal({ system, content, format, numPredict = 96, sampling = { temperature: 0 }, model = DEFAULT_MODEL, port, signal }) {
+// `numCtx` and `timeout` are more for a larger model that reads more.
+export async function requestLocal({ system, content, format, numPredict = 96, numCtx = 4096, timeout = 20_000, sampling = { temperature: 0 }, model = DEFAULT_MODEL, port, signal }) {
   const autoStart = port === undefined && process.env.DTMUX_OLLAMA_PORT === undefined;
   port = Number(port ?? process.env.DTMUX_OLLAMA_PORT ?? 11434);
   const tag = modelTag(model);
   if (!tag || !Number.isInteger(port) || port < 1 || port > 65535) throw new ModelError('config');
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)].filter(Boolean));
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)].filter(Boolean));
   deadline.throwIfAborted();
   const release = retainOllama();
   try {
@@ -222,7 +227,7 @@ export async function requestLocal({ system, content, format, numPredict = 96, s
       think: false,
       keep_alive: '2m',
       format,
-      options: { ...sampling, num_ctx: 4096, num_predict: numPredict },
+      options: { ...sampling, num_ctx: numCtx, num_predict: numPredict },
     }, deadline);
     if (answer.done !== true || answer.remote_host || answer.remote_model) throw new ModelError('service');
     const text = answer.message?.content;

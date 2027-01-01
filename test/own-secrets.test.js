@@ -30,3 +30,9 @@ test('a password that is said in a sentence is taken out, and what is said about
   assert.equal(scrub('The token was zz-demo-991, use it.'), 'The token was [redacted], use it.');
   for (const kept of ['The password is wrong.', 'the token is expired', 'The secret is not set', 'the password is in the vault', 'Your PIN is required']) assert.equal(scrub(kept), kept);
 });
+
+test('what the text gives to a name like a secret\'s is taken out wherever else it is printed', () => {
+  assert.equal(scrub('$ export DEMO_API_KEY=demo-Key-4f9a1c7e\n$ echo "connecting with $DEMO_API_KEY"\nconnecting with demo-Key-4f9a1c7e\ndone'),
+    '$ export [redacted]\n$ echo "connecting with $DEMO_API_KEY"\nconnecting with [redacted]\ndone');
+  assert.equal(scrub('password: $PASSWORD\nuse $PASSWORD here'), '[redacted]\nuse $PASSWORD here');
+});

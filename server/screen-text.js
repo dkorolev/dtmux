@@ -2,7 +2,7 @@
 // commands it offers while one is typed.
 import { stripVTControlCharacters } from 'node:util';
 import { withoutHints, withoutIds } from './agent-exit.js';
-import { clean } from './watcher-ollama.js';
+import { clean, givenSecrets } from './watcher-ollama.js';
 
 // What a terminal shows, for the model: the latest of it, and nothing that
 // opens an account or a session.
@@ -22,6 +22,7 @@ const SECRETS = [
 // Any text on its way to a summary or a model.
 export function scrub(text) {
   let out = withoutIds(text.split('\n')).join('\n');
+  for (const value of givenSecrets(out).sort((x, y) => y.length - x.length)) out = out.split(value).join('[redacted]');
   for (const [pattern, by] of SECRETS) out = out.replace(pattern, by);
   return clean(out);
 }
