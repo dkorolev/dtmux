@@ -257,7 +257,7 @@ test('the first summary may come before the recorder has made its directory', { 
     const long = 'x'.repeat(1000);
     for (const [summary, model] of [['node is working (1/3).', 'rules'], ['node is working (2/3).', 'rules'], ['node is working (2/3).', 'rules'], [long, 'm']])
       w.onUpdate('early-uid/0-1', { state: 'working', summary, model, updatedAt: 2 });
-    assert.deepEqual(trackStatus('early-uid').history.map((h) => h.summary), ['ready', long.slice(0, 240)]);
+    assert.deepEqual(trackStatus('early-uid').history.map((h) => h.summary), ['ready', 'x'.repeat(239) + '…']);
     const stored = () => fs.readFileSync(path.join(RECORDINGS_DIR, 'early-uid', 'summaries.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     await until('all summaries', () => stored().length === 4);
     assert.deepEqual(stored().map((h) => [h.summary, h.model, h.rec]), [['ready', null, '0-1'], ['node is working (1/3).', 'rules', '0-1'], ['node is working (2/3).', 'rules', '0-1'], [long, 'm', '0-1']]);
@@ -266,6 +266,16 @@ test('the first summary may come before the recorder has made its directory', { 
     await until('the new recording', () => w.panes[0]?.key === 'early-uid/0-2');
     w.onUpdate('early-uid/0-2', { state: 'working', summary: long, model: 'm', updatedAt: 3 });
     await until('its first summary', () => stored().at(-1).rec === '0-2');
+    // An agent's report is stored with its summary. Its quota alone is for the page.
+    const agent = (text, more) => w.onUpdate('early-uid/0-2', { state: 'working', summary: 'I added the parser.', model: 'rules', updatedAt: 3, report: { agent: 'Codex', model: 'gpt-9 demo', quota: [{ window: 'Weekly', text }], ...more } });
+    const before = stored().length;
+    agent('83% left', { decisions: ['I kept CSV because of Excel.'], other: 'x' });
+    agent('82% left', { decisions: ['I kept CSV because of Excel.'] });
+    assert.equal(trackStatus('early-uid').report.quota[0].text, '82% left');
+    await until('the report', () => stored().length > before);
+    assert.equal(stored().length, before + 1);
+    assert.deepEqual(stored().at(-1).report, { agent: 'Codex', model: 'gpt-9 demo', quota: [{ window: 'Weekly', text: '83% left' }], decisions: ['I kept CSV because of Excel.'] });
+    assert.deepEqual(readHistory('early-uid').at(-1).report, { agent: 'Codex', decisions: ['I kept CSV because of Excel.'] });
     // While they cannot be saved the page is told, and none is lost.
     const file = path.join(RECORDINGS_DIR, 'early-uid', 'summaries.jsonl');
     fs.renameSync(file, file + '.kept');

@@ -384,6 +384,22 @@ reach it. Idle means that nothing is running and the tab can take its next
 command or request, whatever finished before. Recognition may be imperfect, so
 check the terminal before you rely on a state or summary.
 
+### Coding agents
+
+For a coding agent, such as Claude Code or Codex, the summary is a short report
+quoted from its terminal. Below what it is doing now, the report lists what is
+done, decisions with the reasons the agent gave, what is still open and what is
+next. Lines with nothing to say are left out. The local model only picks which
+of the agent's own sentences to show, and fixed rules do so when it is off.
+
+**Agent's model**, **Quota** and **Context** repeat what the agent's status line
+shows now, or a Codex `/status` box right above its input box. dtmux does not
+look them up anywhere else, and leaves out what is not on the screen. The line
+**summarized by** names what wrote the summary, not the agent's model.
+
+**Earlier** folds repeated summaries into one row with a count. Open the row for
+its other wordings and details.
+
 ### Recordings
 
 - Recordings are asciicast v2 files in `~/.dtmux/recordings`. Choose **Copy
@@ -450,9 +466,11 @@ travel only over SSH, and summaries are made on this computer.
 
 ### Stored summaries
 
-Every distinct summary is kept in `~/.dtmux/recordings/<tab ID>/summaries.jsonl`,
-whether it came from the rules or a model. The summary view shows the latest 50
-and folds quick updates together, but the file has them all.
+Summaries are kept in `~/.dtmux/recordings/<tab ID>/summaries.jsonl`, whether
+they came from the rules or a model. An agent's report is kept with its summary.
+A summary that only repeats what was just stored is not stored again, and
+neither is a change of quota, context or model alone. The summary view uses the
+latest 50 and folds them further.
 
 dtmux never deletes or shortens these files. They outlast the recordings, and
 closing or forgetting a tab keeps them too. Only your user account can read
@@ -625,6 +643,8 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/readiness.js`      | how far the machine of a tracked remote tab is       |
 | `server/remote-follow.js`  | follows such a recording over SSH and catches up     |
 | `server/remote-mirror.js`  | the copy of it on this computer                      |
+| `server/agent-report.js`   | reads a coding agent's report, model and quota       |
+| `public/tab-history.js`    | folds repeated summaries                             |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |
