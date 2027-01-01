@@ -759,11 +759,11 @@ dtmux models            # what is there
 dtmux models install    # download what is missing
 ```
 
-| Model        | Size   | For                          |
-| ------------ | ------ | ---------------------------- |
-| `gemma3:1b`  | 0.8 GB | the summary of a tracked tab |
-| `gemma4:e4b` | 6.6 GB | `dtmux tab recap`            |
-| `qwen3.5:4b` | 3.3 GB | `dtmux tab recap`            |
+| Model        | Size   | For                                |
+| ------------ | ------ | ---------------------------------- |
+| `gemma3:1b`  | 0.8 GB | the summary of a tracked tab       |
+| `gemma4:e4b` | 6.6 GB | instructions and `dtmux tab recap` |
+| `qwen3.5:4b` | 3.3 GB | `dtmux tab recap`                  |
 
 dtmux downloads a model only when you ask in one of these two ways, and only
 these three. They come from Ollama's registry through the Ollama of this
@@ -790,6 +790,29 @@ dtmux uses an Ollama service that is already running and leaves it alone. If
 none is running, dtmux starts the installed Ollama on demand for a tracked tab
 or a draft preview, and stops it when it is no longer needed.
 
+#### Your own model
+
+The line for an [instruction](#ask-a-model-to-draft-input) can be written by a
+program that you choose, in place of the local model. Name it in
+`~/.dtmux.yaml`.
+
+```yaml
+instructions:
+  command: my-model --quiet   # any command line
+  name: my model              # what dtmux calls it, optional
+```
+
+dtmux runs the command for each instruction and writes the request to its
+standard input. That is your instruction, the kind of program in the tab and the
+recent text of the tab with secrets taken out as above. The program prints one
+line, the command to type, and exits. It can ask back with a line that starts
+with `ASK:`. dtmux waits up to 45 seconds. A message to a coding agent is your
+own words and is not given to the program.
+
+Where the request goes from there is up to that program, so choose one that you
+trust with what your terminal shows. The setting is read for each instruction,
+and **Settings** says which program is in use. dtmux itself knows no provider.
+
 Set these variables when you start dtmux to change the defaults.
 
 | Variable              | Effect                                                    |
@@ -800,14 +823,14 @@ Set these variables when you start dtmux to change the defaults.
 
 ## Ask a model to draft input
 
-A local model can draft a command or a message to a coding agent. This works in
-a tab on this computer with a single terminal, tracked or not. Tabs on a remote
-machine are not given instructions.
+A model can draft a command or a message to a coding agent. It is a local one
+unless you set [your own](#your-own-model). This works in a tracked tab on this
+computer with a single terminal. Tabs on a remote machine are not given
+instructions.
 
 1. Start at an empty shell or coding agent prompt. For a list or a question see
    [below](#lists-questions-and-keys).
-2. Use the field at the top left of a [split view](#split-view), or right-click
-   the active tab and choose **Ask a model…**.
+2. Use the field at the top left of a [split view](#split-view).
 3. Describe what you want and click **Preview**. Enter alone starts a new line.
    Cmd+Enter or Ctrl+Enter does it all with one key, as described
    [below](#one-key).
@@ -837,11 +860,9 @@ tell, it says so.
 #### One key
 
 Cmd+Enter in the instruction, or Ctrl+Enter, drafts the line and sends it with
-that one key. The draft is shown for two seconds first, and the box says that it
-is about to go. Esc or **Cancel** in that time keeps it from going, and so does
-any change to the draft or the instruction, or hiding the page. It then stays to read or edit, and
-Cmd+Enter in the preview sends it. Pressing Cmd+Enter again during the two
-seconds sends it right away.
+that one key. There is no second step. While the model works, Esc or **Cancel**
+stops it and nothing is sent. The line is shown as it goes, and the box says
+what was sent.
 
 The **Preview** button never sends by itself. Nor does a draft that dtmux made
 while you had an edited line of your own, or the second look of a

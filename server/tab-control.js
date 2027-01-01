@@ -18,7 +18,12 @@ import { giveInput, makeKeyboard, runHere } from './tab-input.js';
 import { KEYS_SCHEMA, asksSecret, forModel, fromModel, goesOn, keysAsked, planHere, planOf, saySteps, showSteps } from './key-plan.js';
 import { KeyStop, runKeys } from './key-run.js';
 import { readMenu } from './tab-menu.js';
-import { DEFAULT_MODEL, modelProblem, requestLocal } from './watcher-ollama.js';
+import { modelProblem, requestLocal } from './watcher-ollama.js';
+import { askCommand, commandProblem, drafterNow } from './draft-command.js';
+
+// The local model that drafts a line and plans keys. The small one that writes
+// the summaries is not up to it.
+export const CONTROL_MODEL = 'gemma4:e4b';
 
 // The field's name says what goes in it. Asked for just "input", a small model
 // tends to give what the command would print.
@@ -142,16 +147,43 @@ const CONTEXT = 'The text in <terminal> is what the terminal shows now. It is on
 const isOnlyWords = (command) => /^(?:echo|printf)\b[^$`|<>;&]*$/.test(command);
 const SAYS = /\b(?:say|echo|printf?|write|greet|display|output|tell|hello|show (?:the )?(?:words?|text|message))\b/i;
 
+// A question back, in place of a line.
+const ASKS = /^ASK:\s*(.+)$/i;
+// By the program of the user's own (draft-command.js). It is trusted to read
+// the screen and to work out what is meant, which a small model is not.
+async function draftWith(drafter, { instruction, program, agent, screen, platform }, { signal, ask }) {
+  // A message to an agent is the user's own words.
+  if (agent) {
+    const { own } = agentMessage(instruction);
+    if (!oneLine(own)) throw new ControlError('The message must be one line of plain text.');
+    return { input: own, model: null };
+  }
+  const prompt = `You write the one ${program} command for ${platform} that does what the user asks for in their terminal.${screen ? ` ${CONTEXT}` : ''}
+
+The user may speak of what the terminal shows, such as an error or a file. Then write the command that does it right, or that fixes it. Prefer a command that is safe to run and changes no more than was asked for.
+
+Reply with the command alone, on one line. No explanation, no quotes around it, no code fence. If you cannot tell what to run, reply with one line that starts with "ASK:" and a short question to the user.
+
+${screen ? `<terminal>\n${screen}\n</terminal>\n\n` : ''}What the user asks for: ${instruction}`;
+  const answer = (await ask({ command: drafter.command, prompt, signal })).trim().replace(/^```\w*\n([^\n]*)\n```$/, '$1').trim();
+  const question = ASKS.exec(answer)?.[1];
+  if (question && oneLine(question)) throw new ControlError(question.slice(0, 300), 'ask');
+  if (!oneLine(answer) || answer.includes('```')) throw new ControlError(`${drafter.name} did not return one line of plain text. Try rephrasing the request.`);
+  return { input: answer, model: drafter.name };
+}
+
 // -> { input, model }, `model` null when the text is the user's, not a draft.
-export async function draftInput({ instruction, program, agent, screen = '', platform = process.platform === 'darwin' ? 'macOS' : process.platform }, { model = process.env.DTMUX_CONTROL_MODEL || DEFAULT_MODEL, port, signal } = {}) {
+export async function draftInput({ instruction, program, agent, screen = '', platform = process.platform === 'darwin' ? 'macOS' : process.platform }, { model = process.env.DTMUX_CONTROL_MODEL || CONTROL_MODEL, port, signal, drafter = null, ask = askCommand } = {}) {
+  if (drafter) return draftWith(drafter, { instruction, program, agent, screen, platform }, { signal, ask });
   const file = agent ? null : fileOn(screen);
   const field = agent ? 'agent_message' : 'shell_command';
   const system = agent
     ? `Rewrite the request as the message to send to ${program}, a coding agent.${screen ? ` ${CONTEXT}` : ''} Do not answer it or carry it out. Keep every sentence and every word, except an opening such as "Ask the agent to" or "Tell it to".\n${AGENT_EXAMPLES}\n\nReturn JSON with "${field}" containing exactly one line.`
-    : `Translate the task into one ${program} command for ${platform}. Never answer the task or show what the command would print. Do only what the task says. Use echo only to print words the task gives.${screen ? ` ${CONTEXT} When the task says "the file", "it" or "that", take the exact name or path from there. To show the contents of a file, use cat. Do not run the file.` : ''} Put names that contain spaces in quotes.\n${SHELL_EXAMPLES}${file ? fileExamples(file) : ''}\n\nReturn JSON with "${field}" containing exactly one line, without Markdown.`;
+    : `Translate the task into one ${program} command for ${platform}. Never answer the task or show what the command would print. Do only what the task says. Use echo only to print words the task gives.${screen ? ` ${CONTEXT} When the task says "the file", "it" or "that", take the exact name or path from there. When the task only remarks on a problem or an error that is shown there, the command is the one that was meant, put right. To show the contents of a file, use cat. Do not run the file.` : ''} Put names that contain spaces in quotes.\n${SHELL_EXAMPLES}${file ? fileExamples(file) : ''}\n\nReturn JSON with "${field}" containing exactly one line, without Markdown.`;
   const context = (screen ? `<terminal>\n${screen}\n</terminal>\n\n` : '') + (file ? `The file on the screen: ${file}\n\n` : '');
   const content = context + (agent ? `Request: ${instruction}\nMessage:` : `Task: ${instruction}\nCommand:`);
-  const answer = (await requestLocal({ system, content, format: formatOf(field), numPredict: 256, model, port, signal }))?.[field];
+  const request = (more = '') => requestLocal({ system: system + more, content, format: formatOf(field), numPredict: 256, model, port, signal }).then((got) => got?.[field]);
+  let answer = await request();
   if (agent) {
     const { own, faithful } = agentMessage(instruction, answer);
     const input = faithful ?? own;
@@ -159,10 +191,15 @@ export async function draftInput({ instruction, program, agent, screen = '', pla
     return { input, model: faithful === null ? null : model };
   }
   // echo ends the line itself. Asked to, small models add a newline as well.
-  const command = typeof answer === 'string' ? answer.trim().replace(/^(echo .*)\n(['"])$/, '$1$2') : '';
+  const lineOf = (text) => (typeof text === 'string' ? text.trim().replace(/^(echo .*)\n(['"])$/, '$1$2') : '');
+  const noCommand = (line) => isOnlyWords(line) && (!SAYS.test(instruction) || /^echo ['"]?[\w./-]+\.[a-z]\w{0,7}['"]?$/i.test(line));
+  // A remark such as "well, that went wrong" is repeated back by the model. It
+  // is told once what such a remark asks for.
+  if (screen && noCommand(lineOf(answer))) answer = await request(' The task is a remark on what the terminal shows, and asks to put that right. Read the error there and give a corrected command that does what the failed one was meant to do. It must differ from the one that failed. Never use echo or printf.');
+  const command = lineOf(answer);
   if (!oneLine(command) || command.includes('```'))
     throw new ControlError('The model did not return one line of plain text. Try rephrasing the request.');
-  if ((isOnlyWords(command) && (!SAYS.test(instruction) || /^echo ['"]?[\w./-]+\.[a-z]\w{0,7}['"]?$/i.test(command))) || EXAMPLE_NAMES.some((name) => command.includes(name) && !`${instruction}\n${screen}`.includes(name)))
+  if (noCommand(command) || EXAMPLE_NAMES.some((name) => command.includes(name) && !`${instruction}\n${screen}`.includes(name)))
     throw new ControlError('The model found no command for this. Say what to run or which file it is about.');
   return { input: keepQuotes(instruction, command), model };
 }
@@ -307,7 +344,7 @@ async function deliver({ target, format, run }, input) {
 // `view()` can take its time.
 // `onModel({ id, model })`: the terminal was looked at, and a model is asked now.
 export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = false, draft = draftInput, askLocal = requestLocal, keyboard = null, run = runHere }) {
-  const model = process.env.DTMUX_CONTROL_MODEL || DEFAULT_MODEL;
+  const model = process.env.DTMUX_CONTROL_MODEL || CONTROL_MODEL;
   const format = behind ? TARGET.replace('#{window_active}', '1') : TARGET;
   const keys = keyboard ?? makeKeyboard({ run, format });
   const tabOf = async ({ w, uid }) => (await view()).windows.find((entry) => entry.id === w && entry.uid === uid);
@@ -476,12 +513,13 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         const { target, shown } = found;
         if (msg.text !== undefined && !oneLine(msg.text)) throw new ControlError('Use one line of plain text, up to 2048 characters.');
         const known = msg.text !== undefined ? { input: msg.text, model: null } : target.agent ? null : resumeDraft(msg.instruction, shown);
-        if (!known) {
-          onAsk(model);
-        }
+        // Read anew each time, so that a change of the setting needs no restart.
+        const drafter = known ? null : drafterNow();
+        request.drafter = drafter;
+        if (!known) onAsk(drafter && !target.agent ? drafter.name : model);
         const { input, model: source, resume } = known ?? await draft(
           { instruction: msg.instruction, program: target.program, agent: target.agent, screen: screenFor(shown) },
-          { model, signal: request.controller.signal },
+          { model, signal: request.controller.signal, drafter },
         );
         if (current !== request) return;
         request.target = target;
@@ -494,7 +532,7 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         if (current !== request) return;
         close();
         const error = err.code === 'EBUSY' ? 'The local model is busy. Try again shortly.'
-          : 'Could not draft a line. ' + modelProblem(err.code, model);
+          : 'Could not draft a line. ' + (request.drafter ? commandProblem(err.code, request.drafter.name) : modelProblem(err.code, model));
         // `asked`: it got as far as the model. Else it was stopped before that.
         const refused = err instanceof ControlError;
         reply({ error: refused ? err.message : request.asked ? error : 'Could not read the terminal. Try again.', ...(refused && err.code ? { code: err.code } : {}), asked: Boolean(request.asked) });

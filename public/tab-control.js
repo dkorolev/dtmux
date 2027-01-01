@@ -48,9 +48,6 @@ export const LEFT = 'You went to another tab. Preview again.';
 // Pressed this soon after a draft appeared, a key or a click (the second of a
 // double click, in the same place) was not meant for it.
 const KEY_GUARD_MS = 250;
-// After the one key that previews and sends, the draft is there to read for so
-// long before it goes. Escape or Cancel keeps it from going.
-export const GO_MS = 2000;
 const CLICK_GUARD_MS = 600;
 const SLOW_MS = 3000; // from here on the seconds are counted
 const LONG_MS = 12_000;
@@ -91,10 +88,8 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     return tab?.active && !tab.watch && !tab.deleting && !tab.remote &&
       state.panes.filter((p) => p.window === tab.id).length === 1;
   }
-  function menuItems(tab, state) {
-    if (!available(tab, state)) return [];
-    return [['Ask a model…', 'Preview a command or a message to the coding agent in this tab', () => ask(tab, state)]];
-  }
+  // The field of a split view is where to ask, for now. The dialog has no entry.
+  const menuItems = () => [];
   const inlineOf = (tab) => [...forms].find((form) => form.inline && form.uid === tab?.uid);
   // Open the dialog, or say why not. A split tab has its own field.
   function ask(tab, state) {
@@ -231,9 +226,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     let stopTicking = null;
     let asked = null; // the model that is drafting
     let stoppedAt = -Infinity;
-    let straight = false; // the draft that is asked for goes out by itself
-    let goAt = null; // when, while it waits to
-    let stopGoing = null;
+    let straight = false; // the draft that is asked for goes out as soon as it is there
     const choiceNow = () => (isStale(statusOf(tab)) ? null : statusOf(tab)?.choice ?? null);
     let choice = choiceNow(); // the agent shows a list, as its status says
     // Keys to press instead of a line to type, as they were approved: { title,
@@ -329,7 +322,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       newer.hidden = phase !== 'review' || !other;
       put(newer, other?.mine ? 'Use my edited line' : 'Use the new draft');
       cancel.hidden = (sending && !plan) || (inline && phase === 'write');
-      put(cancel, sending ? 'Stop' : inline && !drafting && goAt === null ? 'Discard' : 'Cancel');
+      put(cancel, sending ? 'Stop' : inline && !drafting ? 'Discard' : 'Cancel');
       put(what, reviewing ? about.trim() : '');
       more.hidden = drafting || reviewing;
       put(moreShort, inShort());
@@ -341,8 +334,8 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       put(statusTitle, !note ? '' : /[.…]$/.test(note.title) ? note.title : `${note.title}.`);
       put(statusText, note?.text ? ` ${note.text}` : '');
       show.hidden = !note?.terminal;
-      put(hint, drafting || goAt !== null ? 'Esc cancels' : sending || problem || offline ? '' : key);
-      hint.title = reviewing ? (plan ? `${key} presses these keys` : `${key} in the preview pastes it and presses Enter`) : `${key} drafts it and sends it after a moment. The button only previews`;
+      put(hint, drafting ? 'Esc cancels' : sending || problem || offline ? '' : key);
+      hint.title = reviewing ? (plan ? `${key} presses these keys` : `${key} in the preview pastes it and presses Enter`) : `${key} drafts it and sends it. The button only previews`;
       grow();
     }
     // The answer to a click or a key, also when it is the same as before.
@@ -357,7 +350,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       said++;
       stopTicking?.();
       stopTicking = null;
-      stay();
       if (next === 'drafting' || next === 'sending') {
         since = now();
         asked = null;
@@ -365,28 +357,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       }
       save();
       render();
-    }
-    // What was to go out by itself does not.
-    function stay() {
-      stopGoing?.();
-      stopGoing = goAt = null;
-    }
-    // The draft is there. It goes out after a moment, unless it is stopped.
-    function go() {
-      goAt = now() + GO_MS;
-      stopGoing = every(() => {
-        if (now() < goAt) return render();
-        stay();
-        send_(0);
-      });
-      render();
-    }
-    // -> true if there was something to stop.
-    function halt() {
-      if (goAt === null) return false;
-      stay();
-      answer({ kind: 'info', title: 'Not sent', text: `It stays here to read or change. ${key} sends it.` });
-      return true;
     }
     function tick() {
       if (now() - since < LOST_MS) return render();
@@ -421,7 +391,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         request.input.focus();
         return true;
       }
-      if (halt()) return true;
       if (phase !== 'drafting') return false;
       drop();
       stoppedAt = now();
@@ -430,7 +399,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       return true;
     }
 
-    // `direct`: what comes of it goes out by itself, after a moment to stop it.
+    // `direct`: what comes of it goes out at once. Until it is there, it can be stopped.
     function ask_(more_ = false, direct = false) {
       if (more_ !== true) looks = 0;
       if (phase === 'drafting' || phase === 'sending') return;
@@ -526,9 +495,9 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         steps.setAttribute('aria-label', `${plan.title}. ${stepsAbout.textContent}. Keys: ${plan.keys.join(', then ')}`);
         shownAt = now();
         const here = !inline || root.contains(document.activeElement) || document.activeElement === document.body;
-        set('review', straight ? { kind: 'info', title: 'Pressing these keys in a moment', text: 'Esc or Cancel stops it.' } : { kind: 'info', title: 'Ready to press', text: 'Nothing is pressed yet.' });
-        if (straight) go();
+        set('review', { kind: 'info', title: 'Ready to press', text: 'Nothing is pressed yet.' });
         if (here) steps.focus();
+        if (straight) send_(0);
         grow();
       } else {
         // An edited line is the user's: a newer draft for the same program does
@@ -560,12 +529,12 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         // Only a line that was drafted just now goes by itself, and not one that
         // cannot go as it is.
         const direct = straight && !mine && !flaw();
-        set('review', direct ? { kind: 'info', title: 'Sending this in a moment', text: 'Esc or Cancel stops it.' } : {
+        set('review', {
           kind: 'info', title: 'Ready to review',
           text: !mine ? 'Nothing is sent yet.' : same ? 'Your edited line was kept.' : 'Another program is there now, so this is a new draft.',
         });
-        if (direct) go();
         if (here) preview.input.focus();
+        if (direct) send_(0);
         grow();
       }
       return true;
@@ -585,7 +554,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     };
     request.input.addEventListener('input', changed);
     preview.input.addEventListener('input', () => {
-      stay(); // it is being changed
       if (phase === 'review') message = null;
       shownAt = -Infinity; // it was read
       save();
@@ -605,7 +573,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       });
     }
     root.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || e.isComposing || (phase !== 'drafting' && goAt === null && !(phase === 'sending' && plan) && !e.repeat)) return;
+      if (e.key !== 'Escape' || e.isComposing || (phase !== 'drafting' && !(phase === 'sending' && plan) && !e.repeat)) return;
       e.preventDefault(); // it does not close the dialog, too
       stop();
     });
@@ -709,8 +677,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       get tab() { return tab; },
       sending: () => phase === 'sending',
       receive, suspend, insert, grow, stop,
-      // Nothing goes out by itself while nobody can see it.
-      quiet: () => (dictation?.abort(), void halt()),
+      quiet: () => dictation?.abort(),
       sync(next, why) {
         if (next) tab = next; // tmux names a tab after its program
         problem = why;

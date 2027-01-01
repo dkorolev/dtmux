@@ -5,12 +5,12 @@ import { parseConfig, ConfigError } from '../server/config.js';
 const bad = (text, re) => assert.throws(() => parseConfig(text, 'f.yaml'), (e) => e instanceof ConfigError && re.test(e.message));
 
 test('empty or comment-only config gives defaults', () => {
-  assert.deepEqual(parseConfig(''), { port: 7778, remotes: {} });
-  assert.deepEqual(parseConfig('# nothing\n'), { port: 7778, remotes: {} });
+  assert.deepEqual(parseConfig(''), { port: 7778, remotes: {}, instructions: null });
+  assert.deepEqual(parseConfig('# nothing\n'), { port: 7778, remotes: {}, instructions: null });
 });
 
 test('port is read', () => {
-  assert.deepEqual(parseConfig('port: 7800\n'), { port: 7800, remotes: {} });
+  assert.deepEqual(parseConfig('port: 7800\n'), { port: 7800, remotes: {}, instructions: null });
 });
 
 test('bad port values are rejected', () => {

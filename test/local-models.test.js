@@ -89,10 +89,10 @@ test('a download that fails says why, and the next try starts anew', async (t) =
 
 test('Settings says the same, with one button for all that is missing', () => {
   const models = (...installed) => LOCAL_MODELS.map((m, i) => ({ ...m, installed: installed[i] }));
-  assert.deepEqual(modelsView(null), { line: 'looking…', bad: false, rows: [], button: null, busy: false });
+  assert.deepEqual(modelsView(null), { line: 'looking…', bad: false, rows: [], button: null, busy: false, writer: '' });
   const two = modelsView({ ollama: 'installed', models: models(true, false, false), pull: null });
   assert.deepEqual([two.line, two.button, two.busy, two.bad], ['Ollama is installed. 2 models are missing.', 'Download all 2 (9.9 GB)', false, false]);
-  assert.deepEqual(two.rows.map((r) => [r.name, r.ok, r.why]), [['gemma3:1b', true, 'installed · the summary of a tracked tab'], ['gemma4:e4b', false, 'missing · 6.6 GB · dtmux tab recap'], ['qwen3.5:4b', false, 'missing · 3.3 GB · dtmux tab recap']]);
+  assert.deepEqual(two.rows.map((r) => [r.name, r.ok, r.why]), [['gemma3:1b', true, 'installed · the summary of a tracked tab'], ['gemma4:e4b', false, 'missing · 6.6 GB · instructions and dtmux tab recap'], ['qwen3.5:4b', false, 'missing · 3.3 GB · dtmux tab recap']]);
   const going = modelsView({ ollama: 'running', models: models(true, false, false), pull: { tag: 'gemma4:e4b', state: 'downloading', percent: 41 } });
   assert.deepEqual([going.line, going.button, going.busy, going.rows[1].why], ['Downloading gemma4:e4b.', 'Downloading…', true, 'downloading, 41% of 6.6 GB']);
   const failed = modelsView({ ollama: 'running', models: models(true, true, false), pull: { tag: 'qwen3.5:4b', state: 'failed', percent: 3, error: 'no space left on device' } });

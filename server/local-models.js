@@ -13,11 +13,12 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RECAP_MODELS } from './session-recap.js';
 import { DEFAULT_MODEL } from './watcher-ollama.js';
+import { drafterNow } from './draft-command.js';
 
 // `gb`: about how much is downloaded.
 export const LOCAL_MODELS = [
   { tag: DEFAULT_MODEL, use: 'the summary of a tracked tab', gb: 0.8 },
-  { tag: RECAP_MODELS[0], use: 'dtmux tab recap', gb: 6.6 },
+  { tag: RECAP_MODELS[0], use: 'instructions and dtmux tab recap', gb: 6.6 },
   { tag: RECAP_MODELS[1], use: 'dtmux tab recap', gb: 3.3 },
 ];
 export const OLLAMA_HELP = 'Ollama is not installed. Get it from https://ollama.com/download, or run: brew install ollama';
@@ -60,7 +61,8 @@ let running = null;
 // installed }], pull, help }.
 export async function modelsStatus(env = process.env) {
   const ollama = (await answers(portOf(env))) ? 'running' : onPath(env) ? 'installed' : 'missing';
-  return { ollama, models: LOCAL_MODELS.map((m) => ({ ...m, installed: installed(m.tag, env) })), pull, ...(ollama === 'missing' ? { help: OLLAMA_HELP } : {}) };
+  // `writer`: the program of the user's own that writes the line for an instruction, if one is set.
+  return { ollama, models: LOCAL_MODELS.map((m) => ({ ...m, installed: installed(m.tag, env) })), pull, writer: drafterNow()?.name ?? null, ...(ollama === 'missing' ? { help: OLLAMA_HELP } : {}) };
 }
 
 // One model, through the Ollama on `port`. `progress(percent)`.
