@@ -862,6 +862,7 @@ body {
   flex-wrap: wrap;
   align-items: flex-start; /* centered, the top of a long text could not be scrolled to */
   gap: 6px 10px;
+  min-height: 36px;
   max-height: 110px;
   box-sizing: border-box;
   overflow-y: auto;
@@ -876,6 +877,16 @@ body {
 }
 .composer .callout[hidden] {
   display: none;
+}
+/* Nothing to say yet: its room is kept, with what the keys do. */
+.composer .callout[data-kind='idle'] {
+  background: none;
+  border-color: transparent;
+  animation: none;
+}
+.composer .callout .idle {
+  font-size: 12px;
+  color: #aaa;
 }
 .composer .outcome {
   flex: 1 1 180px;

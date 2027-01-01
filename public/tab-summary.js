@@ -133,6 +133,10 @@ export function reportLines(status) {
     ['Context', now && r.context && [r.context]],
   ].filter(([, list]) => list?.length);
 }
+// What the mouse is told there: who wrote it, and why.
+export const sourceTitle = (model) => (!model ? '' : model === 'rules'
+  ? 'dtmux saw for itself what was run or asked here, so no model was needed for this line. A model writes the summary when the screen has to be read.'
+  : `${model}, a model on this computer, wrote this from the recent text of the terminal.`);
 export const sourceText = (model) => (!model ? '' : model === 'rules' ? 'summarized by fixed rules' : `summarized by ${model}`);
 
 const el = (tag, className, text) => {
@@ -296,12 +300,21 @@ export function makeTabSummary({ onTerminal, onMenu, replay = null }) {
     return { el: item, set: (at) => ((item.hidden = !at), at && time.set(at)) };
   });
   facts.append(command, cwd, source, told.el, output.el);
+  state.title = 'What the tab is doing. Idle: it can take the next command. Working: something runs. Waiting: it asks you something.';
+  name.title = 'The name of the tab';
+  command.title = 'The program that runs in the tab now';
+  cwd.title = 'The folder it is in';
+  told.el.title = 'When this summary was written';
+  output.el.title = 'When the terminal last printed something';
+
   const problem = el('p', 'problem');
   const earlier = el('h2', '', 'Earlier');
   const list = el('ol');
   const rec = el('div', 'recording');
   const recText = el('span');
   rec.append(recText);
+  rec.title = 'All that the tab prints is recorded on this computer, and the steps above are played from it';
+  earlier.title = 'What the tab did before, the newest first. Point at a step to watch it';
   card.append(clock, head, summary, report, facts, problem, earlier, list, rec);
   box.append(card);
 
@@ -342,6 +355,7 @@ export function makeTabSummary({ onTerminal, onMenu, replay = null }) {
     set(command, status?.command);
     set(cwd, status?.cwd);
     set(source, sourceText(status?.model));
+    source.title = sourceTitle(status?.model);
     told.set(status?.updatedAt);
     output.set(status?.lastOutputAt);
     set(problem, [linkText(status), status?.historyError && `Summaries are not being saved: ${status.historyError}`, modelText(status)].filter(Boolean).join('\n'));

@@ -952,3 +952,36 @@ test('one Cmd+Enter presses the keys of a plan, and what the plan leads to is ap
   assert.equal(f.status(), 'Ready to press. Nothing is pressed yet.');
   assert.equal(s.of('press').length, 1);
 });
+
+test('the box of a split tab keeps its room, and a line that goes by one key has no field of its own', () => {
+  const DRAFT = { ticket: 'T1', program: 'zsh', agent: false, input: 'npm test', model: 'a model' };
+  const s = setup();
+  const f = s.inline();
+  const callout = () => f.root.all((e) => e.classList.contains('callout'))[0];
+  const idle = () => f.root.all((e) => e.classList.contains('idle'))[0].textContent;
+  // With nothing to say it is there, and says what the keys do.
+  assert.deepEqual([shown(callout()), callout().dataset.kind, f.status()], [true, 'idle', '']);
+  assert.match(idle(), /^⌘ Enter drafts the line and sends it\. Preview shows it first\.$/);
+  assert.match(callout().title, /gets your instruction and the recent text of this terminal/);
+  f.type(f.request, 'run the tests');
+  f.enter(f.request);
+  assert.deepEqual([shown(callout()), callout().dataset.kind, idle(), callout().title], [true, 'busy', '', '']);
+  s.control.onMessage({ id: 1, ...DRAFT });
+  assert.equal(shown(f.preview), false, 'nothing opens and closes on its way');
+  assert.equal(document.activeElement, f.request);
+  s.control.onMessage({ id: 1, sent: true });
+  assert.equal(f.status(), 'Sent to one. Pasted npm test and pressed Enter.');
+  // One that did not go is there to look at.
+  f.type(f.request, 'run them again');
+  f.enter(f.request);
+  s.control.onMessage({ id: 2, ...DRAFT, ticket: 'T2' });
+  s.control.onMessage({ id: 2, error: 'The tab is busy.', code: 'busy', pasted: 'no' });
+  assert.equal(shown(f.preview), true);
+  // Previewed by the button, it has its field as before.
+  const g = setup();
+  const h = g.inline();
+  h.type(h.request, 'run the tests');
+  h.ask();
+  g.control.onMessage({ id: 1, ...DRAFT });
+  assert.equal(shown(h.preview), true);
+});

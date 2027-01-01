@@ -91,7 +91,9 @@ test('a time says its age, and in full in the same place on focus, Enter or a ta
   time.fire('pointerdown', { pointerType: 'mouse' }); // it is pointed at already
   time.fire('click');
   assert.deepEqual(pinned(), [false, 'false']);
-  for (const e of v.el.all((x) => x.tag !== 'button')) assert.equal(e.title, undefined, e.className);
+  for (const e of v.el.all((x) => x.tag === 'time')) assert.equal(e.title, undefined, e.className);
+  // The rest says what it is to the mouse.
+  assert.match(v.el.all((x) => x.classList.contains('state'))[0].title, /^What the tab is doing\./);
 });
 
 test('the newest entry is first, is only text, and takes no focus from an older one', (t) => {

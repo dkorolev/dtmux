@@ -58,3 +58,12 @@ test('a program that is missing, fails, says nothing, takes too long or is stopp
   assert.match(commandProblem('ENOENT', 'demo model'), /^demo model could not be started\. Check "instructions" in ~\/\.dtmux\.yaml\.$/);
   assert.match(commandProblem('ETIMEDOUT', 'demo model'), /did not answer in time/);
 });
+
+test('a line that the shell cannot read is never offered', async () => {
+  const { syntaxProblem } = await import('../server/tab-control.js');
+  assert.equal(syntaxProblem('sh', 'for i in 1 2; do echo $i; done'), '');
+  assert.match(syntaxProblem('sh', 'for i in 1 2; do echo $i; fi; done'), /\S/);
+  assert.equal(syntaxProblem('sh', 'rm -rf /tmp/never-run-by-this-check'), '', 'it is read and not run');
+  assert.equal(syntaxProblem('python3', 'for i in'), '', 'only of a shell');
+  await assert.rejects(draftInput({ ...shell, program: 'sh' }, { drafter: drafter('x'), ask: async () => 'if true; then echo a; done' }), /demo model wrote a line that sh cannot read \(.+\)\. Nothing was sent\./);
+});
