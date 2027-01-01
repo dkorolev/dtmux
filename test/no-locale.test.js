@@ -14,7 +14,7 @@ Object.assign(process.env, { HOME: root, TMUX_TMPDIR: root, DTMUX_STATE_DIR: pat
 const { TmuxControl } = await import('../server/tmux-control.js');
 const { capture, startTracker, trackStatus } = await import('../server/tracker.js');
 
-const skip = spawnSync('tmux', ['-V']).status !== 0;
+const skip = [['tmux', '-V'], ['python3', '--version']].some(([cmd, arg]) => spawnSync(cmd, [arg]).status !== 0);
 const tmux = (...args) => execFileSync('tmux', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 const until = async (what, fn) => {
   for (const end = Date.now() + 10_000; ; ) {
@@ -26,6 +26,7 @@ const until = async (what, fn) => {
 };
 const TITLE = 'café ─ 2';
 const TEXT = 'naïve → done';
+const REC = '0-1700000000-1';
 let pane;
 
 test.before(async () => {
@@ -71,5 +72,17 @@ test('without a locale, or with LC_ALL=C, the connection of the page reads field
     } finally {
       tmux('kill-session', '-t', 'page');
     }
+  }
+});
+
+test('without a locale on the machine, its recorder reads the shell', { skip }, async () => {
+  const recorder = path.resolve(import.meta.dirname, '../server/remote-recorder.py');
+  tmux('set-option', '-p', '-t', pane, '@dtmux_rec', REC, ';', 'pipe-pane', '-t', pane, 'cat >/dev/null');
+  const script = 'import json, runpy, sys; m = runpy.run_path(sys.argv[1]); print(json.dumps([m["screen"](sys.argv[2]), m["pane_of"](sys.argv[3])]))';
+  // Python gives its children a UTF-8 locale when there is none, but not for LC_ALL=C.
+  for (const more of [{}, { LC_ALL: 'C' }]) {
+    const [screen, found] = JSON.parse(execFileSync('python3', ['-I', '-c', script, recorder, pane, REC], { encoding: 'utf8', env: { ...process.env, ...more } }));
+    assert.deepEqual([screen?.command, screen?.cols, screen?.title, screen?.text], ['cat', 80, TITLE, TEXT], JSON.stringify(more));
+    assert.deepEqual(found, { pane, recording: true, dead: false, error: null });
   }
 });

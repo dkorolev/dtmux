@@ -20,6 +20,7 @@
 //   knownHostKey               create wrote its host key down: ssh takes no other,
 //                              and forwards nothing
 //   endOf(host)                unix ms at which its time is up: the daemon deletes it then
+//   trackable                  its tabs can be tracked (remote-recording.js)
 //   keepAlive                  touch a file now and then while connected
 //                              (machines that are deleted when idle)
 //
@@ -176,6 +177,7 @@ const vmCtl = {
   user: (r) => r.user,
   namedByCreate: false,
   keepAlive: false,
+  trackable: true,
 
   async lookup(remote, host, say) {
     const op = await createOp(remote, host);

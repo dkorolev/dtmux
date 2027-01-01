@@ -70,13 +70,19 @@ import path from 'node:path';
 export const ENDED_MARKER = '~/.dtmux-ended';
 const LAST_PANE_EXITED = '#{&&:#{==:#{pane_dead_signal},},#{==:#{server_sessions}#{session_windows}#{window_panes},111}}';
 const ON_PANE_DIED = `if -F "${LAST_PANE_EXITED}" "run-shell \\"date +%s > ${ENDED_MARKER}\\"" ; kill-pane`;
-export const DEFAULT_ATTACH =
+// `extra`: tmux commands to run in the same list, as the shell starts.
+export const attachCommand = (extra = '') =>
   'command -v tmux >/dev/null || { echo "Installing tmux..."; sudo -n apt-get install -y -qq tmux >/dev/null; }; ' +
   `rm -f ${ENDED_MARKER}; ` +
   "exec tmux start-server \\; set -s extended-keys always \\; set -s terminal-features[90] '*:extkeys' \\; " +
-  'new-session -A -s dtmux \\; set -g status off \\; set -g mouse on \\; ' +
+  'new-session -A -s dtmux \\; set -g status off \\; ' + extra + 'set -g mouse on \\; ' +
   `set -g remain-on-exit on \\; set-hook -g pane-died ${shellQuote(ON_PANE_DIED)} \\; ` +
   remoteBindings(shellQuote);
+export const DEFAULT_ATTACH = attachCommand();
+
+// Can a tab on a machine of this remote be tracked (remote-recording.js)? Only
+// where the machine is the tab's own and its tmux is started by dtmux.
+export const canTrack = (remote) => Boolean(remote && kindOf(remote)?.trackable && remote.attach === DEFAULT_ATTACH);
 
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
 const isPlan = (v) => typeof v === 'string' && /^\w[\w.-]{0,40}$/.test(v);
@@ -218,6 +224,7 @@ export const pageRemotes = (remotes) =>
       fullNoun: kind.fullNoun ?? kind.noun,
       lifetime: kind.lifetime(r),
       paid: r.kind === 'vm-ctl',
+      trackable: canTrack(r),
       asks: Boolean(kind.ask),
       plan: kind.ask ? null : r.plan ?? null,
     };
