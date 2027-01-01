@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { fakePage } from './fake-dom.js';
 
 const document = fakePage();
-const { GO_MS, LEFT, makeTabControl, shortcut } = await import('../public/tab-control.js');
+const { LEFT, makeTabControl, shortcut } = await import('../public/tab-control.js');
 const { CLOUD_NOTICE, makeDictation } = await import('../public/dictation.js');
 const { makeDivider, makeSplitSizes, makeSplitView, splitGeometry } = await import('../public/split-view.js');
 const { makeTabSummary } = await import('../public/tab-summary.js');
@@ -40,6 +40,8 @@ function setup({ mac = true, Recognition = null } = {}) {
         field.value = text;
         field.fire('input');
       },
+      // A preview alone, which the key in the instruction is not.
+      ask: () => root.all((e) => e.tag === 'button' && /^Preview/.test(e.textContent) && shown(e))[0].fire('click'),
       enter: (field, more = {}) => field.fire('keydown', { key: 'Enter', metaKey: true, ctrlKey: false, ...more }),
     };
   };
@@ -56,7 +58,7 @@ test('Enter alone is a new line, and never previews or sends while composing or 
 });
 
 for (const kind of ['a split tab', 'the dialog']) {
-  test(`in ${kind} Cmd+Enter previews, and then pastes once, whatever is held down or clicked twice`, () => {
+  test(`in ${kind} the button previews, and Cmd+Enter then pastes once, whatever is held down or clicked twice`, () => {
     const s = setup();
     let f;
     if (kind === 'a split tab') f = s.inline();
@@ -72,7 +74,9 @@ for (const kind of ['a split tab', 'the dialog']) {
     f.enter(f.request, { repeat: true });
     f.enter(f.request);
     assert.equal(s.of('preview').length, 1);
-    const { id, w, uid, instruction } = s.of('preview')[0];
+    f.request.fire('keydown', { key: 'Escape' }); // that one would go out by itself
+    f.ask();
+    const { id, w, uid, instruction } = s.of('preview').at(-1);
     assert.deepEqual([w, uid, instruction], ['@1', 'one', 'run the tests']);
     s.control.onMessage({ id, ...DRAFT });
     assert.equal(document.activeElement, f.preview);
@@ -101,7 +105,7 @@ test('an edited draft can be sent at once, and is checked first', () => {
   const s = setup();
   const f = s.inline();
   f.type(f.request, 'run the tests');
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: s.of('preview')[0].id, ...DRAFT });
   f.type(f.preview, 'make\ntest');
   f.enter(f.preview);
@@ -132,7 +136,7 @@ test('an edited message for an agent is not what a shell gets after it left', ()
   const s = setup();
   const f = s.inline();
   f.type(f.request, 'fix it');
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: s.of('preview')[0].id, ...DRAFT, agent: true, program: 'Claude Code', input: 'fix it', own: true });
   f.type(f.preview, 'fix it; rm the old one');
   f.enter(f.preview);
@@ -149,7 +153,7 @@ test('going to another tab or losing the connection ends an approval, and keeps 
     const s = setup();
     const f = s.inline();
     f.type(f.request, 'run the tests');
-    f.enter(f.request);
+    f.ask();
     const { id } = s.of('preview')[0];
     s.control.onMessage({ id, ...DRAFT });
     f.type(f.preview, 'make test -j4');
@@ -164,7 +168,7 @@ test('going to another tab or losing the connection ends an approval, and keeps 
     assert.equal(s.of('send').length, 0, how);
     assert.deepEqual([f.request.value, f.preview.value], ['run the tests', 'make test -j4']);
     if (how === 'lost') {
-      f.enter(f.request);
+      f.ask();
       assert.equal(s.of('preview').length, 1, 'nobody is there to ask');
     }
     s.control.sync(s.state());
@@ -175,7 +179,7 @@ test('going to another tab or losing the connection ends an approval, and keeps 
     const again = s.inline('one');
     assert.deepEqual([again.request.value, again.preview.value], ['run the tests', 'make test -j4']);
     assert.ok(again.button('Preview again'));
-    again.enter(again.request);
+    again.ask();
     assert.equal(s.of('preview').at(-1).uid, 'one');
   }
 });
@@ -186,10 +190,10 @@ test('a tab that cannot be given anything says why, and what is going out is int
   f.type(f.request, 'x');
   s.control.sync(s.state('one', { watch: { host: 'a' } }));
   assert.match(f.root.textContent, /read-only/);
-  f.enter(f.request);
+  f.ask();
   assert.equal(s.sent.length, 0);
   s.control.sync(s.state());
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: 1, ...DRAFT });
   s.pass(1000);
   f.enter(f.preview);
@@ -360,7 +364,7 @@ test('a tab that is split from elsewhere takes over what is in the dialog, witho
   s.control.ask(state.windows[0], state);
   const d = s.parts(document.body.all((e) => e.classList?.contains('composer')).at(-1));
   d.type(d.request, 'run the tests');
-  d.enter(d.request);
+  d.ask();
   const { id, uid } = s.of('preview').at(-1);
   s.control.onMessage({ t: 'tab-control', id, ...DRAFT });
   assert.equal(s.control.leave('two'), false);
@@ -460,7 +464,7 @@ test('while it listens nothing can be previewed or sent, and no draft from befor
     assert.match(f.root.textContent, /Stop dictation and review the text/);
   };
   f.type(f.request, 'resume Claude');
-  f.enter(f.request);
+  f.ask();
   const { id } = s.of('preview')[0];
   s.control.onMessage({ id, ...DRAFT });
   f.button('Dictate').fire('click');
@@ -477,7 +481,7 @@ test('while it listens nothing can be previewed or sent, and no draft from befor
   rec.onend();
   assert.equal(f.request.value, 'resume Claude only if safe');
   assert.equal(s.of('preview').length, 1, 'nothing was waiting');
-  f.enter(f.request);
+  f.ask();
   assert.equal(s.of('preview').at(-1).instruction, 'resume Claude only if safe');
   // A draft that is under way when it starts to listen does not show up.
   f.button('Dictate').fire('click');
@@ -494,10 +498,10 @@ test('while it listens nothing can be previewed or sent, and no draft from befor
   g.type(g.request, 'x');
   g.button('Dictate').fire('click');
   await tick();
-  g.enter(g.request);
+  g.ask();
   assert.equal(other.sent.length, 0);
   g.button('Do not use it').fire('click');
-  g.enter(g.request);
+  g.ask();
   assert.equal(other.of('preview').length, 1);
 });
 
@@ -528,11 +532,11 @@ test('every press is answered at once: checking, thinking with the seconds, and 
   s.control.onMessage({ id, ...DRAFT }); // late
   assert.equal(f.button('Paste + Enter'), undefined);
   // No answer at all.
-  f.enter(f.request);
+  f.ask();
   s.tick(61_000);
   assert.match(f.status(), /^Preview timed out\. Nothing was sent/);
   // Cancel stops the draft. Its second click does not throw a line away.
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: s.of('preview').at(-1).id, ...DRAFT });
   f.type(f.preview, 'make test -j2');
   s.control.suspend(LEFT);
@@ -556,7 +560,7 @@ test('how sending went is said as far as it is known', () => {
     const s = setup();
     const f = s.inline();
     f.type(f.request, 'x');
-    f.enter(f.request);
+    f.ask();
     const [{ id }] = s.of('preview');
     s.control.onMessage({ id, ...DRAFT });
     s.pass(1000);
@@ -572,7 +576,7 @@ test('how sending went is said as far as it is known', () => {
   const s = setup();
   const f = s.inline();
   f.type(f.request, 'x');
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: 1, error: 'The model took too long.', asked: true });
   assert.equal(f.status(), 'Preview failed. Nothing sent to terminal. The model took too long.');
 });
@@ -592,7 +596,7 @@ test('a list in the terminal is chosen from by instruction: a plan, one approval
   assert.equal(f.button('Show terminal'), undefined);
   f.type(f.request, 'choose the latest terminal');
   assert.equal(f.button('Preview').disabled, false);
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: 1, ...PLAN });
   assert.deepEqual([kbd(), document.activeElement, f.preview.parent.hidden], [['↑', 'Enter'], steps(), true]);
   assert.match(steps().textContent, /Open “Sunrise notebook”/);
@@ -614,7 +618,7 @@ test('a list in the terminal is chosen from by instruction: a plan, one approval
   assert.equal(f.request.value, '');
   // From the instruction, too, where a new line of it does not go in between.
   f.type(f.request, 'the second');
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: 2, ...PLAN });
   s.pass(1000);
   f.enter(f.request);
@@ -623,7 +627,7 @@ test('a list in the terminal is chosen from by instruction: a plan, one approval
   assert.match(f.status(), /^Pressed ↑, Enter in Claude Code, but no change was seen\./);
   assert.equal(f.request.value, 'the second');
   for (const [pressed, said] of [['no', /^Nothing pressed\. Why\./], ['yes', /^Stopped part-way\. Why\. Preview again/], ['unknown', /^Not known how far it got\. Why\./]]) {
-    f.enter(f.request);
+    f.ask();
     const { id } = s.of('preview').at(-1);
     s.control.onMessage({ id, ...PLAN });
     s.pass(1000);
@@ -633,14 +637,14 @@ test('a list in the terminal is chosen from by instruction: a plan, one approval
     assert.equal(f.request.value, 'the second');
   }
   // Stopping, and a question back.
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: s.of('preview').at(-1).id, ...PLAN });
   s.pass(1000);
   f.enter(steps());
   f.button('Stop').fire('click');
   assert.match(f.status(), /^Stopped\. Some keys may/);
   assert.equal(s.of('cancel').at(-1).id, s.of('press').at(-1).id);
-  f.enter(f.request);
+  f.ask();
   s.control.onMessage({ id: s.of('preview').at(-1).id, error: 'Which one: “a”, “b”?', code: 'ask' });
   assert.equal(f.status(), 'Say a bit more. Which one: “a”, “b”?');
   assert.equal(document.activeElement, f.request);
@@ -883,7 +887,7 @@ test('an agent counts as left only when that was seen, and the instruction stays
     [true, 'Claude Code exited, and zsh is back.', 'Claude Code exited. Claude Code exited, and zsh is back.', ''],
   ]) {
     f.type(f.request, 'exit the agent');
-    f.enter(f.request);
+    f.ask();
     const { id } = s.of('preview').at(-1);
     s.control.onMessage({ id, ticket: `L${id}`, program: 'Claude Code', agent: true, model: null, plan });
     s.pass(1000);
@@ -893,74 +897,46 @@ test('an agent counts as left only when that was seen, and the instruction stays
   }
 });
 
-test('one Cmd+Enter drafts a line and sends it after a moment, and Escape, Cancel or a change stops that', () => {
+test('one Cmd+Enter drafts a line and sends it, and until the draft is there Escape or Cancel stops it', () => {
   const DRAFT = { ticket: 'T1', program: 'zsh', agent: false, input: 'npm test', model: 'a model' };
   const start = (by = (f) => f.enter(f.request)) => {
     const s = setup();
     const f = s.inline();
     f.type(f.request, 'run the tests');
     by(f);
-    s.control.onMessage({ id: 1, ...DRAFT });
     return { s, f };
   };
-  // It is shown first, and goes by itself.
+  // It goes as soon as it is there, once.
   let { s, f } = start();
-  assert.equal(f.status(), 'Sending this in a moment. Esc or Cancel stops it.');
-  assert.equal(f.preview.value, 'npm test');
-  s.tick(GO_MS - 1);
-  assert.equal(s.of('send').length, 0);
-  s.tick(1);
+  s.control.onMessage({ id: 1, ...DRAFT });
   assert.deepEqual(s.of('send'), [{ t: 'tab-control', action: 'send', id: 1, ticket: 'T1', input: 'npm test' }]);
-  s.tick(GO_MS);
-  assert.equal(s.of('send').length, 1, 'once');
-  // Escape keeps it, and it can still be sent by hand.
-  ({ s, f } = start());
-  f.root.fire('keydown', { key: 'Escape' });
-  assert.match(f.status(), /^Not sent\. It stays here to read or change\./);
-  s.tick(GO_MS * 2);
-  assert.equal(s.of('send').length, 0);
-  assert.equal(f.preview.value, 'npm test');
-  f.enter(f.preview);
+  assert.equal(f.preview.value, 'npm test', 'and is shown while it goes');
+  s.control.onMessage({ id: 1, sent: true });
+  assert.match(f.status(), /^Sent to one\./);
   assert.equal(s.of('send').length, 1);
-  // So does the button, which says Cancel for as long as it waits.
-  ({ s, f } = start());
-  f.button('Cancel').fire('click');
-  s.tick(GO_MS * 2);
-  assert.deepEqual([s.of('send').length, f.preview.value, Boolean(f.button('Discard'))], [0, 'npm test', true]);
-  // A change of the line or of the instruction.
-  for (const change of [(x) => x.type(x.preview, 'npm test -- --watch'), (x) => x.type(x.request, 'run the other tests')]) {
+  // While the model works, there is time to stop it.
+  for (const stop of [(x) => x.root.fire('keydown', { key: 'Escape' }), (x) => x.button('Cancel').fire('click')]) {
     ({ s, f } = start());
-    change(f);
-    s.tick(GO_MS * 2);
-    assert.equal(s.of('send').length, 0);
+    stop(f);
+    assert.equal(f.status(), 'Preview cancelled. Nothing was sent to the terminal.');
+    s.control.onMessage({ id: 1, ...DRAFT }); // it was on its way
+    assert.deepEqual([s.of('send').length, s.of('cancel').length], [0, 1]);
   }
-  // Another tab in front.
+  // A question back is no line.
   ({ s, f } = start());
-  s.control.suspend(LEFT);
-  s.tick(GO_MS * 2);
-  assert.equal(s.of('send').length, 0);
-  // The page out of sight.
+  s.control.onMessage({ id: 1, error: 'Which tests?', code: 'ask', asked: true });
+  assert.deepEqual([s.of('send').length, f.status()], [0, 'Say a bit more. Which tests?']);
+  // Nor is a line that cannot go as it is.
   ({ s, f } = start());
-  document.visibilityState = 'hidden';
-  document.fire('visibilitychange');
-  document.visibilityState = 'visible';
-  s.tick(GO_MS * 2);
+  s.control.onMessage({ id: 1, ...DRAFT, input: '' });
   assert.equal(s.of('send').length, 0);
   // The button previews only, as before.
   ({ s, f } = start((x) => x.button('Preview').fire('click')));
-  assert.equal(f.status(), 'Ready to review. Nothing is sent yet.');
-  s.tick(GO_MS * 2);
-  assert.equal(s.of('send').length, 0);
-  // A second Cmd+Enter does not wait.
-  ({ s, f } = start());
-  s.pass(300);
-  f.enter(f.preview);
-  assert.equal(s.of('send').length, 1);
-  s.tick(GO_MS * 2);
-  assert.equal(s.of('send').length, 1);
+  s.control.onMessage({ id: 1, ...DRAFT });
+  assert.deepEqual([s.of('send').length, f.status()], [0, 'Ready to review. Nothing is sent yet.']);
 });
 
-test('one Cmd+Enter presses the keys of a plan after a moment, and what the plan leads to is approved by hand', () => {
+test('one Cmd+Enter presses the keys of a plan, and what the plan leads to is approved by hand', () => {
   const PLAN = { ticket: 'K1', program: 'Codex', agent: true, model: null, plan: { title: 'Go to row 1', about: '', question: '', keys: ['↑ × 3'], again: true } };
   const s = setup();
   s.statuses.one = { choice: 'session' };
@@ -968,14 +944,11 @@ test('one Cmd+Enter presses the keys of a plan after a moment, and what the plan
   f.type(f.request, 'the latest');
   f.enter(f.request);
   s.control.onMessage({ id: 1, ...PLAN });
-  assert.equal(f.status(), 'Pressing these keys in a moment. Esc or Cancel stops it.');
-  s.tick(GO_MS);
   assert.deepEqual(s.of('press'), [{ t: 'tab-control', action: 'press', id: 1, ticket: 'K1' }]);
   // It led to where the rest can be seen: that is previewed, and waits.
   s.control.onMessage({ id: 1, ran: true, outcome: 'changed', again: true });
   const next = s.of('preview').at(-1).id;
   s.control.onMessage({ id: next, ...PLAN, ticket: 'K2' });
   assert.equal(f.status(), 'Ready to press. Nothing is pressed yet.');
-  s.tick(GO_MS * 2);
   assert.equal(s.of('press').length, 1);
 });

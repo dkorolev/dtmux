@@ -20,7 +20,7 @@ const W = 62; // the gh box's inner width, in characters
 // daemon, or null while it is not known. -> { line, bad, rows: [{ name, why,
 // ok }], button, busy }; no `button` when there is nothing to get.
 export function modelsView(status) {
-  if (!status) return { line: 'looking…', bad: false, rows: [], button: null, busy: false };
+  if (!status) return { line: 'looking…', bad: false, rows: [], button: null, busy: false, writer: '' };
   const { pull } = status;
   const missing = status.models.filter((m) => !m.installed);
   const downloading = pull?.state === 'downloading';
@@ -36,6 +36,7 @@ export function modelsView(status) {
     : `${status.ollama === 'running' ? 'Ollama is running' : 'Ollama is installed, and dtmux starts it when it is needed'}. All models are here.`;
   return {
     line, bad: status.ollama === 'missing' || pull?.state === 'failed', rows, busy: downloading,
+    writer: status.writer ? `The line for an instruction is written by ${status.writer}, as “instructions” in ~/.dtmux.yaml says. It gets your instruction and the recent text of the tab.` : 'The line for an instruction is written by a local model. To use a program of your own, set “instructions” in ~/.dtmux.yaml.',
     button: status.ollama === 'missing' || !missing.length ? null : downloading ? 'Downloading…' : `Download ${missing.length === 1 ? 'it' : `all ${missing.length}`} (${gb} GB)`,
   };
 }
@@ -325,6 +326,7 @@ export function makePanels({ send, focus }) {
       list.append(li);
     }
     box.append(list);
+    box.append(el('p', 'muted', v.writer));
     if (v.button) {
       const row = el('div', 'row');
       const get = chamferButton('', v.button);

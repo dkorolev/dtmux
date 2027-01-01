@@ -11,6 +11,7 @@ import { parseDocument } from 'yaml';
 export const CONFIG_PATH = process.env.DTMUX_CONFIG || path.join(os.homedir(), '.dtmux.yaml');
 
 import { checkRemotes, normalizeRemotes } from './remote-config.js';
+import { checkInstructions } from './draft-command.js';
 
 // key -> { describe, default, check(value) -> error string(s) | null,
 //          normalize?(value) -> the value the rest of dtmux sees }
@@ -25,6 +26,11 @@ export const SCHEMA = {
     default: {},
     check: checkRemotes,
     normalize: normalizeRemotes,
+  },
+  instructions: {
+    describe: 'mapping: the program that writes the line for an instruction (see README, "Your own model")',
+    default: null,
+    check: checkInstructions,
   },
 };
 
