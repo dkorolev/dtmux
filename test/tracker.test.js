@@ -153,7 +153,8 @@ test('a failed write leaves no stub or half line, and undeletable old files do n
 test('a tracked tab says to a screen reader what its dot and badge show', () => {
   assert.equal(tabLabel('node', true, { state: 'waiting', recording: true }), 'node, tracked, recording, Waiting for you');
   assert.equal(tabLabel('node', true, { state: 'idle', recording: false }), 'node, tracked, not recording, Idle');
-  assert.equal(tabLabel('node', true, { state: 'working', recording: true }, true), 'node, tracked, recording, Working, showing its summary');
+  assert.equal(tabLabel('node', true, { state: 'working', recording: true }, 'summary'), 'node, tracked, recording, Working, showing its summary');
+  assert.equal(tabLabel('node', true, { state: 'working', recording: true }, 'split'), 'node, tracked, recording, Working, in split view');
   assert.equal(tabLabel('node', true, null), 'node, tracked, starting to record');
   assert.equal(tabLabel('node', false, null), 'node, tracked, not running');
 });

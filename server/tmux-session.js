@@ -1078,6 +1078,18 @@ function bridge(ws, opts) {
         }
         break;
       }
+      case 'window-size': {
+        // One window at a size of its own, for as long as this page is
+        // connected, or back at the page's.
+        const [c, r] = [Math.trunc(msg.cols), Math.trunc(msg.rows)];
+        if (!isWindowId(msg.w) || !view.windows.some((w) => w.id === msg.w)) break;
+        const own = msg.cols !== undefined;
+        if (own && !(c > 1 && r > 1 && c < 2000 && r < 1000)) break;
+        tmux.run(`refresh-client -C ${quote(`${msg.w}:${own ? `${c}x${r}` : ''}`)}`, (err) => {
+          if (err && own) send({ t: 'notice', kind: 'bad', text: 'This version of tmux cannot fit one tab to a split view. Update tmux to use it.' });
+        });
+        break;
+      }
       case 'keys':
         if (
           clientName &&

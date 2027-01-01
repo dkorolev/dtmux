@@ -150,9 +150,9 @@ test('the recording folder is not on the summary, and More opens the menu of the
   const v = view(t, { onMenu: (...at) => asked.push(at) });
   v.update('tab', status([]));
   const buttons = v.el.all((e) => e.tag === 'button');
-  assert.deepEqual(buttons.map((b) => b.textContent), ['Give instruction…', 'Show terminal', 'More…']);
+  assert.deepEqual(buttons.map((b) => b.textContent), ['Show terminal', 'More…']);
   assert.ok(!v.el.textContent.includes('/recordings'));
-  buttons[2].fire('click');
+  buttons[1].fire('click');
   assert.deepEqual(asked, [[3, 4]]);
 });
 
@@ -170,4 +170,10 @@ test('a step says how long it took, and the one that goes on counts', (t) => {
   assert.deepEqual(took(), [['2m 05s', false]]);
   v.update('tab', status([], { state: 'idle' }));
   assert.deepEqual(took(), [['', true]]);
+});
+
+test('the buttons of a summary are those that it was given something to do for', () => {
+  const names = (options) => makeTabSummary({ onTerminal() {}, onMenu() {}, ...options }).el.all((e) => e.tag === 'button').map((b) => b.textContent);
+  assert.deepEqual(names({ onAsk() {}, onSplit() {} }), ['Give instruction…', 'Show terminal', 'Split view', 'More…']);
+  assert.deepEqual(names({ onSummary() {} }), ['Show terminal', 'Show summary', 'More…']);
 });

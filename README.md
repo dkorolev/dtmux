@@ -369,9 +369,9 @@ you. Waiting means that a question on the screen needs your answer.
 
 Click or tap the header of the tab you are on to flip between its terminal and
 its summary. From the keyboard, press Enter or Space on the focused header.
-Each tab keeps the view you left it in. **Show summary** and **Show terminal**
-in the menu (right-click or long-press the header) do the same and also work for
-tabs in the background.
+Each tab keeps the view you left it in. **Show summary**, **Split view** and
+**Show terminal** in the menu (right-click or long-press the header) do the same
+and also work for tabs in the background.
 
 The summary shows the tab's state, what it is doing and, under **Earlier**, what
 it did before, newest first. If you scroll down to read, new entries do not move
@@ -388,6 +388,23 @@ Commands and their output are shown as code. Models are asked to put them in
 single backticks, and dtmux recognizes the wording of its fixed rules, also in
 older summaries. Everything else in a summary is plain text, so links and other
 Markdown stay as they are. Stored summaries are not changed.
+
+### Split view
+
+**Split view**, in the summary and in the tab's menu, puts the summary and a field
+for instructions beside the live terminal. It is the same terminal, only
+narrower, and other tabs keep their size. In a small window the terminal is
+above the summary, and in a very small one it is hidden. This needs a tmux that
+can size one window for one client, such as 3.7.
+
+The terminal in a split view is for looking. You can scroll it, select text and
+copy it with Cmd+C. What you type, dictate or paste goes to the instruction. To
+type in the terminal itself, click **Show terminal**. A click on the tab's header
+then flips between the terminal and the split view, until you choose **Show
+summary**. The page remembers the view of each tab when you reload it.
+
+The instruction works as described in
+[Ask a model to draft input](#ask-a-model-to-draft-input).
 
 ### Coding agents
 
@@ -553,11 +570,14 @@ machine are not given instructions.
 
 1. Start at an empty shell or coding agent prompt.
 2. Click **Give instruction…** in the tab's summary, or right-click the active
-   tab and choose **Ask a model…**.
-3. Describe what you want and click **Preview**.
+   tab and choose **Ask a model…**. A [split view](#split-view) has the field at
+   the bottom left.
+3. Describe what you want and click **Preview**, or press Cmd+Enter or
+   Ctrl+Enter. Enter alone starts a new line.
 4. Review the draft and edit it if needed. The model can be wrong, and nothing
    is sent until you approve it.
-5. Click **Paste + Enter** to submit it, or **Cancel** to discard it.
+5. Click **Paste + Enter** to submit it, or press Cmd+Enter in the preview
+   (Ctrl+Enter where there is no Cmd key). **Cancel** or **Discard draft** drops it.
 
 dtmux pastes the whole line at once, exactly as you see it, and then presses
 Enter once. It does not use your clipboard. Just before each of the two steps it
@@ -565,8 +585,22 @@ checks that the same program is still there. If anything changed, or an
 answer is lost, it stops, says how far it got and never tries again by
 itself.
 
-A draft is one line of up to 2048 characters. Editing the request or switching
-tabs discards the draft. If the program in the tab changes, preview again.
+A draft is one line of up to 2048 characters. Editing the request
+discards the draft. If you switch tabs, lose the connection or change the program
+in the tab, the draft cannot be sent until you preview again. What you typed and
+did not send stays with its tab until you reload the page.
+
+### Dictation
+
+The field works with the Dictation of macOS. In a browser with speech
+recognition there is a **Dictate** button, too. It adds what you say to the
+instruction, where you can edit it, and never previews or sends anything. It
+stops when you click **Stop**, preview, switch tabs or hide the page.
+
+If the browser can recognize your language on this computer with what is
+installed, it does. Otherwise it may send the audio to its speech provider, such
+as Google or Apple, so dtmux asks you each time before it listens. dtmux never
+gets the audio and never downloads a speech model.
 
 A message to a coding agent keeps your wording. Only an opening such as "Ask it
 to" is removed. If the model changes anything else, the preview uses your own
