@@ -15,7 +15,7 @@ import { LEFT, makeTabControl } from './tab-control.js';
 import { flipsSummary, isStale, linkText, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
 import { tabSwitchDebug } from './tab-switch-debug.js';
 import { makeTabViews } from './tab-views.js';
-import { makeSplitView, splitGeometry } from './split-view.js';
+import { makeSplitSizes, makeSplitView, splitGeometry } from './split-view.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
 
 export function startTmuxMode({ container, toolbar, params }) {
@@ -66,7 +66,9 @@ export function startTmuxMode({ container, toolbar, params }) {
   const tracking = new Map(); // long id -> the daemon's status of a tracked tab
   const summaries = new Map(); // window id -> its summary or split view
   const viewOf = (w) => (w?.tracked ? views.of(w.uid) : 'terminal');
-  const splitOf = (w) => (viewOf(w) === 'split' ? splitGeometry(stage.clientWidth, stage.clientHeight, cell) : null);
+  const splitSizes = makeSplitSizes(() => localStorage, 'dtmux.splitSizes'); // where the line in a split tab is
+  const splitOf = (w) => (viewOf(w) === 'split' ? splitGeometry(stage.clientWidth, stage.clientHeight, cell, splitSizes.of(w.uid)) : null);
+  const placeSplit = (w, g) => summaries.get(w.id)?.place?.(g, splitSizes.of(w.uid)?.[g.mode]);
   const sentSizes = new Map(); // window id -> the size tmux was last asked for
   const hiddenPane = (id) => {
     const window = lastState?.panes.find((p) => p.id === id)?.window;
@@ -720,7 +722,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     alertSeen();
   }
 
-  // Each pane where tmux's layout has it, right of or above the summary if
+  // Each pane where tmux's layout has it, right of or below the summary if
   // the tab is split.
   function layoutPanes() {
     if (!lastState) return;
@@ -746,7 +748,7 @@ export function startTmuxMode({ container, toolbar, params }) {
         if (pane.term.textarea) pane.term.textarea.tabIndex = g ? -1 : 0;
       }
       renderBorders(winEl, bordersFor(w, list), dx, dy);
-      if (g) summaries.get(w.id)?.place?.(g);
+      if (g) placeSplit(w, g);
     }
   }
 
@@ -785,10 +787,33 @@ export function startTmuxMode({ container, toolbar, params }) {
       }
       view?.update(w.name, tracking.get(w.uid));
       const g = splitOf(w);
-      if (g) view.place(g);
+      if (g) placeSplit(w, g);
       winEl.classList.toggle('summarized', kind === 'summary' || g?.mode === 'panel');
       winEl.classList.toggle('split-view', kind === 'split');
     }
+  }
+  // The line in a split tab is dragged: the page follows at once, and tmux, which
+  // draws the terminal anew for each size, a few times a second and at the end.
+  let splitFrame = 0;
+  let splitTimer = null;
+  function resizeSplit(uid, mode, part, keep) {
+    splitSizes.set(uid, mode, part, keep);
+    if (keep) {
+      cancelAnimationFrame(splitFrame);
+      clearTimeout(splitTimer);
+      splitFrame = 0;
+      splitTimer = null;
+      layoutPanes();
+      return sizeWindows();
+    }
+    splitFrame ||= requestAnimationFrame(() => {
+      splitFrame = 0;
+      layoutPanes();
+    });
+    splitTimer ??= setTimeout(() => {
+      splitTimer = null;
+      sizeWindows();
+    }, 100);
   }
   function makeOverview(w, kind, winEl) {
     const summary = makeTabSummary({
@@ -804,8 +829,8 @@ export function startTmuxMode({ container, toolbar, params }) {
       return { ...common, focus: summary.focus, remove: () => summary.el.remove() };
     }
     const composer = control.inline(w, lastState);
-    const split = makeSplitView({ summary, composer });
-    winEl.append(split.panel, split.bar);
+    const split = makeSplitView({ summary, composer, onSize: (mode, part, keep) => resizeSplit(w.uid, mode, part, keep) });
+    winEl.append(split.panel, split.divider, split.bar);
     return { ...common, focus: composer.focus, place: split.place, remove: split.remove, composer };
   }
   // The ages in it ("12s ago") move on by themselves, and so does the wait

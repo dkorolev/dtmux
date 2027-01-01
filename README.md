@@ -391,11 +391,17 @@ Markdown stay as they are. Stored summaries are not changed.
 
 ### Split view
 
-**Split view**, in the summary and in the tab's menu, puts the summary and a field
-for instructions beside the live terminal. It is the same terminal, only
-narrower, and other tabs keep their size. In a small window the terminal is
-above the summary, and in a very small one it is hidden. This needs a tmux that
-can size one window for one client, such as 3.7.
+**Split view**, in the summary and in the tab's menu, puts a field for
+instructions and the summary beside the live terminal. The field stays at the
+top. Below it is what the tab is doing now, and then what it did before, the
+newest first. If you scroll down to read, new messages do not move your place.
+
+The terminal is the same one, only narrower, and other tabs keep their size. In a
+small window it is below the summary, and in a very small one it is hidden. Drag the
+line between them to resize both. Escape while dragging puts it back, and a
+double-click gives the usual size. With the keyboard, move to the line with Tab and use
+the arrow keys, Home and End. The browser remembers the size for each tab. This
+needs a tmux that can size one window for one client, such as 3.7.
 
 The terminal in a split view is for looking. You can scroll it, select text and
 copy it with Cmd+C. What you type, dictate or paste goes to the instruction. To
@@ -571,7 +577,7 @@ machine are not given instructions.
 1. Start at an empty shell or coding agent prompt.
 2. Click **Give instruction…** in the tab's summary, or right-click the active
    tab and choose **Ask a model…**. A [split view](#split-view) has the field at
-   the bottom left.
+   the top left.
 3. Describe what you want and click **Preview**, or press Cmd+Enter or
    Ctrl+Enter. Enter alone starts a new line.
    The button says **Checking…** while dtmux looks at the terminal and
