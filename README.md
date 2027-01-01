@@ -437,6 +437,25 @@ counts up. A time with `~` in front was worked out from the recording later,
 for a summary from before dtmux was restarted. Where the output is no longer
 there, no time is shown.
 
+#### Replay a step
+
+The time of a step is a button. Point at a step to watch it. After a moment dtmux
+plays that part of the recording beside it, from a second before the step to its
+end, and shortens silences to a second. It never types anything into the tab, and
+it goes away when you do.
+
+Click the time or the replay to keep it open. On a touch screen tap the time, and
+with the keyboard press Enter on it. Then you can pause, change the speed and seek.
+A two-finger swipe to the right goes forward and one to the left goes back. Swiping
+up and down scrolls a screen that is too large to be shown whole, and seeks in one
+that is not. **Whole screen** fits all of it in. Close it with Escape, with ✕ or
+with a click elsewhere.
+
+A replay shows only what is in the recording. When its start is not kept any more
+or a part is missing, it says so. For a very long step only the last part is
+played. The player is [beecast](https://github.com/dkorolev/beecast), built into
+dtmux, with nothing fetched from elsewhere.
+
 When a tool that Claude Code called waits for you in a window of its own, the
 tab reads as waiting and says where and for what, for as long as that call is
 out. A recap that Claude Code shows by itself after a pause, the commands an
@@ -1028,8 +1047,11 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/agent-report.js`   | reads a coding agent's report, model and quota       |
 | `public/tab-history.js`    | folds repeated summaries                             |
 | `public/inline-code.js`    | shows commands and output in a summary as code       |
+| `public/step-replay.js`    | plays a step next to its summary                     |
+| `public/beecast/`          | the beecast player, with its version and license     |
 | `server/agent-exit.js`     | tells how a coding agent's session ended             |
 | `server/steps.js`          | measures each step by the output of the recording    |
+| `server/step-replay.js`    | cuts a step out of its recording for the page        |
 | `server/soft-wraps.js`     | finds the rows that the terminal broke               |
 | `server/screen-text.js`    | leaves out what on an agent's screen is no news      |
 | `server/opencode-screen.js`| reads what `opencode run` left on the screen         |

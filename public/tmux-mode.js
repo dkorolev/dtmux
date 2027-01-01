@@ -14,6 +14,7 @@ import { makePanels } from './panels.js';
 import { LEFT, makeTabControl } from './tab-control.js';
 import { flipsSummary, isStale, linkText, makeTabSummary, recordingText, stateWord, tabBadge, tabLabel } from './tab-summary.js';
 import { tabSwitchDebug } from './tab-switch-debug.js';
+import { makeStepReplay } from './step-replay.js';
 import { makeTabViews } from './tab-views.js';
 import { makeSplitSizes, makeSplitView, splitGeometry } from './split-view.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
@@ -98,6 +99,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
   const control = makeTabControl({ send, notice: showNotice, focus: () => focusActive(), onTerminal: (tab) => setView(tab.uid, 'terminal'), statusOf: (tab) => tracking.get(tab.uid) });
+  const replay = makeStepReplay({ send, focus: () => focusActive() });
   let clientLogSent = 0;
   let clientLogResetAt = Date.now() + 60_000;
   const queuedClientLogs = []; // events captured while offline, flushed on next ws.onopen
@@ -190,6 +192,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       flushClientLogs();
     };
     ws.onclose = (ev) => {
+      replay.close();
       tabDebug.disconnected();
       if (ev.code === TAKEN_CODE) showTaken();
       else if (!ended) retryConnect(ev.reason, ev.code);
@@ -281,6 +284,9 @@ export function startTmuxMode({ container, toolbar, params }) {
           showPrompt(msg);
           break;
         case 'tab-control-model':
+        case 'step-replay':
+          void replay.onMessage(msg);
+          break;
         case 'tab-control':
           control.onMessage(msg);
           break;
@@ -738,6 +744,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       activeWindow = win.id;
       if (askedSwitch?.window === win.id) askedSwitch.landed = true;
       activePane = pane.id;
+      replay.settle(activeWindow);
       focusActive();
     }
     alertSeen();
@@ -812,6 +819,7 @@ export function startTmuxMode({ container, toolbar, params }) {
       winEl.classList.toggle('summarized', kind === 'summary' || g?.mode === 'panel');
       winEl.classList.toggle('split-view', kind === 'split');
     }
+    replay.settle(activeWindow);
   }
   // The line in a split tab is dragged: the page follows at once, and tmux, which
   // draws the terminal anew for each size, a few times a second and at the end.
@@ -843,6 +851,10 @@ export function startTmuxMode({ container, toolbar, params }) {
         ? { onSummary: () => setView(w.uid, 'summary') }
         : { onSplit: () => setView(w.uid, 'split'), onAsk: () => control.ask(liveWindows.find((x) => x.uid === w.uid), lastState) }),
       onMenu: (x, y) => showTabMenu(w.uid, x, y),
+      replay: { attach: (anchor, chip, step) => replay.attach(anchor, chip, () => {
+        const s = liveWindows.some((x) => x.id === w.id && x.id === activeWindow) && step();
+        return s ? { ...s, w: w.id } : null;
+      }) },
     });
     const common = { kind, uid: w.uid, update: summary.update, tick: summary.tick };
     if (kind === 'summary') {
@@ -888,7 +900,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   // was last. The terminal can be scrolled, and its text selected and copied.
   const splitView = () => {
     const view = summaries.get(activeWindow);
-    return view?.composer && !control.isOpen() && !tabMenu && !document.querySelector('dialog[open], .confirm-delete, .tmux-prompt, .tab-rename') ? view : null;
+    return view?.composer && !replay.holds() && !control.isOpen() && !tabMenu && !document.querySelector('dialog[open], .confirm-delete, .tmux-prompt, .tab-rename') ? view : null;
   };
   const inPane = (target) => target instanceof Element && target.closest('.split-view > .tmux-pane');
   const isField = (target) => target instanceof Element && target.closest('input, textarea, select, [contenteditable]');
@@ -1925,12 +1937,13 @@ export function startTmuxMode({ container, toolbar, params }) {
     askedSwitch = { window, at: Date.now(), landed: false };
     // Two quick switches may coalesce into one state at the original tab.
     if (window !== activeWindow) control.suspend(LEFT);
+    replay.close();
     askedSwitch = { window, at: Date.now(), landed: false };
     const trace = tabDebug.start(ws, window, activeWindow, source);
     send({ t: 'select-window', w: window, trace });
   }
   const eatWindowSwitch = (e) => {
-    if (!windowSwitchDirection(e) || control.isOpen()) return;
+    if (!windowSwitchDirection(e) || control.isOpen() || replay.holds(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.type === 'keydown' && !e.repeat) switchWindow(windowSwitchDirection(e));
