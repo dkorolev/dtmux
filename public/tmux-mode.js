@@ -79,6 +79,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (view) view.focus();
     else panes.get(activePane)?.term.focus();
   }
+  let mcpEnv = {}; // what a program started elsewhere needs to find this dtmux
   let prefix = null; // tmux key name, e.g. "C-a"
   let prefixArmed = false;
   const swallowedKeyUps = new Set();
@@ -227,6 +228,7 @@ export function startTmuxMode({ container, toolbar, params }) {
           idle = false;
           newWindowButton.disabled = false;
           setRemotes(msg.remotes);
+          mcpEnv = msg.mcpEnv ?? {};
           prefix = msg.prefix && msg.prefix !== 'None' ? msg.prefix : null;
           sessionName = msg.session;
           toolbar.setStatus(params.get('session') ? `dtmux · ${msg.session}` : 'dtmux', 'brand');
@@ -1578,6 +1580,18 @@ export function startTmuxMode({ container, toolbar, params }) {
     }];
     const copyId = copyItem('Copy dtmux ID', t.w.uid, 'Copied the dtmux tab ID.');
     const dir = t.kind === 'live' && t.w.tracked && tracking.get(t.w.uid)?.dir;
+    // Copied, and nothing else: a client has it only once somebody puts it there.
+    const mcpConfig = () => JSON.stringify({ mcpServers: { 'dtmux-control': { command: 'dtmux', args: ['mcp', '--control', t.w.uid], ...(Object.keys(mcpEnv).length ? { env: mcpEnv } : {}) } } }, null, 2);
+    const copyMcp = t.kind === 'live' && t.w.tracked && !t.w.remote && !t.w.watch
+      ? [['Copy MCP control config', 'For an MCP client on this computer that you want to read and operate this tab, and no other. Copying turns nothing on', async () => {
+          try {
+            await navigator.clipboard.writeText(mcpConfig());
+            showNotice(`Copied. A client with this configuration can read and operate only this tab. Nothing is turned on until you add it there.${Object.keys(mcpEnv).length ? ' Its env names the settings of this dtmux, so keep it.' : ''}`);
+          } catch {
+            window.prompt('Copy the MCP control config', mcpConfig());
+          }
+        }]]
+      : [];
     if (t.w.deleting) return showMenu([copyId], x, y);
     const ghItem = t.w.remote
       ? [['gh…', `GitHub CLI on ${t.w.remote.host}: who it is logged in as; log it in with this computer's token, or out`, () => panels.showGh({ ...t, remoteInfo: remoteOf(t.w) })]]
@@ -1598,6 +1612,7 @@ export function startTmuxMode({ container, toolbar, params }) {
             rename,
             copyId,
             ...(dir ? [copyItem('Copy recording folder', dir, 'Copied the recording’s folder.')] : []),
+            ...copyMcp,
             ...ghItem,
             ...control.menuItems(t.w, lastState),
             null,

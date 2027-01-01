@@ -178,6 +178,8 @@ test('dtmux mcp speaks the current and the earlier protocol, and leaves nothing 
   const { tools } = (await c.request('tools/list', { _meta: c._meta })).result;
   assert.deepEqual(tools.map((x) => [x.name, x.annotations.readOnlyHint]), [['list_tabs', true], ['get_summaries', true]]);
   assert.deepEqual((await c.call('list_tabs')).structuredContent, { tabs: [], next_cursor: null });
+  // Without --control there is nothing to type or press with.
+  for (const name of ['read_screen', 'preview_instruction', 'preview_input', 'execute_action']) assert.equal((await c.request('tools/call', { name, arguments: {}, _meta: c._meta })).error.code, -32602, name);
 
   const hello = await c.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert.equal(hello.result.protocolVersion, '2025-06-18');

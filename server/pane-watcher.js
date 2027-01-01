@@ -17,6 +17,9 @@ const INTERRUPT = /(?:^|[•·(│])\s*esc to interrupt|(?:ctrl[-+]c|⌃c) to (?
 const BUSY = /^(?:[•⏺✻✶✳⠁-⣿]\s*)?(?:working|thinking|running|compiling|building|installing|downloading|uploading)\b/i;
 const CHROME = /shift\+tab to cycle|\? for shortcuts|← for agents|^⏵⏵|ctrl\+v to paste$|^(?:checking for updates\S*\s*)?(?:[✘✗×⚠]\s*)?auto-?update\b.*(?:\bclaude doctor\b|failed$)|^checking for updates\S*$/i;
 const COMPOSER = /^[›❯](?:$| (?!\d+[.)]))/;
+const BAR = /^[^\s·•⏺■∷✻⎿›❯][^·]{0,80} · (?:~|\/)[^·]*$/;
+// "host:~ user$ read x", echoed as it was typed: a "[y/N]" in it asks nothing.
+const ECHOED = /^\S.{0,100}[\w~)\]][$] \S/;
 const WELCOME = /^(?:>_ OpenAI Codex \(v[\d.]+\)|[▀-▟ ]+ Claude Code v[\d.]+)$/;
 const DECORATION = /^(?:[\u2800-\u28ff ]+$|[▀-▟]|[✉○] .*\/\w+|Local ⌃\w \w cycle$)/;
 const AGENT_LAUNCH = /(?:^|\n)(?![ \t]*[•⏺›❯])[^\n$%#]{0,150}[$%#] (?:.*[ /'"])?(?:claude|codex)\b.*$/i;
@@ -77,6 +80,9 @@ function screenLines(text, agent) {
       .replace(/^[✻✶✳✽✢⠁-⣿] |^[·*] (?=\S+…)/, '✻ ')
       .replace(/\((?:\d+m )?[\d.]+s [·•] esc to interrupt\)/i, '(esc to interrupt)')
       .replace(/\((?:\d+m )?[\d.]+s [·•] [^)]*\)?$/i, '(working)'));
+  // Codex's bar can be of a name and a folder that say nothing by themselves,
+  // "qa-only default · ~/work". It is known by where it is.
+  if (COMPOSER.test(output.at(-2)) && BAR.test(output.at(-1))) output.pop();
   const composer = COMPOSER.test(output.at(-1));
   if (composer) output.pop();
   if (running) output.push('esc to interrupt');
@@ -135,6 +141,7 @@ function evidence(lines, name, agent) {
     if (agent && RETRY.test(plain)) return { state: 'working', summary: name + ' is retrying.' };
     if (agent && (/^[■∷⚠]/.test(line) || /^(?:stream|connection|request)\b/i.test(plain)) && DISCONNECTED.test(plain))
       return { state: 'error', summary: name + ' lost its connection.' };
+    if (!agent && at === lines.length - 1 && ECHOED.test(line)) continue;
     if (INPUT.test(line) || FIELD.test(line) || (!agent && at === lines.length - 1 && (ENTER.test(line) || (ASKS.test(line) && /\p{L}{2}/u.test(line)))) || (agent && /^[⏺•]/.test(line) && line.endsWith('?'))) {
       const asked = question(lines, at);
       if (asked && asked.length <= 200) return { state: 'waiting', summary: name + ' asks: ' + asked, quoted: true };
@@ -427,7 +434,7 @@ function observe(tab, frame) {
   const ran = atPrompt && after.typed && !tab.exit && ['idle', 'error'].includes(rules.state);
   if (ran) rules.summary = ranText(after.typed, after.output);
   let needsModel = !quoted && Boolean(text) && !tab.pane.dead && !fresh && rules.state !== 'logged-out' && !(ran && rules.state === 'idle' && after.output.length <= 1);
-  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel, ran: Boolean(ran), event: Boolean(ran && !needsModel), before: after.before, ...(ended ? { ended } : {}) };
+  const sample = { command, text, rules, certain: Boolean(proof), atPrompt, agent, version: tab.version, needsModel, ran: Boolean(ran), event: Boolean(ran && !needsModel), before: after.before, ...(ended ? { ended } : {}), ...(ran ? { latest: { command: after.typed } } : {}) };
   if (!meta || rules.state === 'logged-out') return sample;
   // An agent's own words say more than that it works, and stay as they are.
   sample.units = units;
@@ -619,11 +626,14 @@ async function reportOf(sample, options) {
   return { state: sample.rules.state, summary: said, report: { ...sample.meta, ...compose(picked, said) } };
 }
 
-// One look at a terminal, by the rules alone -> { state, said, certain }. `said`:
-// its sentences.
+// One look at a terminal, by the rules alone -> { state, said, result, certain }.
+// `said`: its sentences. `result`: what came of a command, without the command
+// itself, or null.
 export function glance(command, rows) {
   const sample = observe({ pane: { command, dead: false }, version: 0 }, { command, text: rows.join('\n') });
-  return { state: sample.rules.state, said: [sample.before, sample.rules.summary].filter(Boolean), certain: Boolean(sample.certain || sample.ran || sample.quoted || sample.atPrompt) };
+  const typed = sample.latest && ranWhat(sample.latest.command);
+  const result = typed && sample.rules.summary.startsWith(typed) ? sample.rules.summary.slice(typed.length).trim() || 'The last command ended.' : null;
+  return { state: sample.rules.state, said: [sample.before, sample.rules.summary].filter(Boolean), result, certain: Boolean(sample.certain || sample.ran || sample.quoted || sample.atPrompt) };
 }
 
 async function recoverMarkers(tab) {

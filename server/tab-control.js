@@ -15,7 +15,7 @@ import { endsInKeys, isSessionPicker, resumeAsked, resumeFrom, withoutPickers } 
 import { RECENT, recentOf, screenFor, scrub } from './screen-text.js';
 import { glance } from './pane-watcher.js';
 import { giveInput, makeKeyboard, runHere } from './tab-input.js';
-import { KEYS_SCHEMA, asksSecret, forModel, fromModel, keysAsked, planHere, planOf, showSteps } from './key-plan.js';
+import { KEYS_SCHEMA, asksSecret, forModel, fromModel, goesOn, keysAsked, planHere, planOf, saySteps, showSteps } from './key-plan.js';
 import { KeyStop, runKeys } from './key-run.js';
 import { readMenu } from './tab-menu.js';
 import { DEFAULT_MODEL, modelProblem, requestLocal } from './watcher-ollama.js';
@@ -311,6 +311,8 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
     const frame = await keys.look(pane);
     if (info.length !== 1 || info[0].id !== pane || !frame) throw new ControlError(STALE);
     const [win, pid, command, bracket] = frame.identity.split('|');
+    // It becomes part of a format of tmux, where some signs have a meaning.
+    if (/[#{},]/.test(command)) throw new ControlError('The name of the program that runs in this tab cannot be handled. Use the terminal.');
     if (win !== request.w || frame.identity !== `${win}|${pid}|${command}|${bracket}|1|1|0|0||`) throw new ControlError(STALE);
     const agent = info[0].running?.agent || agentOf(command);
     return { pane, frame, command, agent, menu: readMenu(frame.rows, agent), agentPid: info[0].running?.pid ?? null, atShell: !info[0].running && AT_SHELL.test(command) };
@@ -375,6 +377,7 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
       made = fromModel(await askLocal({ system, content, format: KEYS_SCHEMA, numPredict: 256, model, signal: request.controller.signal }), facts);
     }
     if (made.ask) throw new ControlError(made.ask, 'ask');
+    if (behind && goesOn(made.plan.steps)) throw new ControlError('Enter has to be the last key of an action. Preview up to the first Enter, and preview the rest after that one was carried out.');
     return { seen, plan: made.plan, model: by, program };
   }
   async function pressKeys(request, reply) {
@@ -422,7 +425,8 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
       close();
       if ((!msg.keys || !behind) && (typeof msg.instruction !== 'string' || !msg.instruction.trim() || msg.instruction.length > 2048))
         return reply({ error: 'Enter an instruction of up to 2048 characters.' });
-      if (!behind) delete msg.keys;
+      // Text or keys that are named exactly, by one who does not type here.
+      if (!behind) msg = { ...msg, keys: undefined, text: undefined };
       const request = { id, w: msg.w, uid: msg.uid, controller: new AbortController() };
       current = request;
       const onAsk = (by) => {
@@ -436,13 +440,14 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
         let found = null;
         const tab = await tabOf(request);
         if (current !== request) return;
-        const leaving = msg.keys ? undefined : leaveAsked(msg.instruction);
+        const leaving = msg.keys || msg.text !== undefined ? undefined : leaveAsked(msg.instruction);
         const way = leaving && (await planLeave(request, leaving));
         if (current !== request) return;
-        if (way || msg.keys || (keysAsked(msg.instruction)?.pressed && canPress(tab))) blocked = true;
+        if (way || msg.keys || (msg.text === undefined && keysAsked(msg.instruction)?.pressed && canPress(tab))) blocked = true;
         else {
           found = await inspect(tmux, await view(), request, true, { run, recent: true, format }).catch((err) => {
             if (!['prompt', 'busy', 'session', 'item'].includes(err.code)) throw err;
+            if (msg.text !== undefined) throw new ControlError('The tab is not at an empty prompt, so a line of text cannot go in. Name keys, or give an instruction.');
             if (!canPress(tab)) throw ['session', 'item'].includes(err.code) ? new ControlError(`${PICKER} ${NO_KEYS}`, err.code) : err;
             blocked = true;
           });
@@ -455,10 +460,11 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
           request.keys = { seen, plan };
           request.ticket = randomUUID();
           request.expires = Date.now() + 5 * 60_000;
-          return reply({ ticket: request.ticket, program, agent: Boolean(seen.agent), model: by, plan: { title: plan.title, about: plan.about, question: plan.question ?? '', keys: showSteps(plan.steps), again: plan.again } });
+          return reply({ ticket: request.ticket, program, agent: Boolean(seen.agent), model: by, plan: { title: plan.title, about: [plan.about, !behind && plan.from && `now on “${plan.from}”`].filter(Boolean).join(' · '), question: plan.question ?? '', keys: showSteps(plan.steps), ...(behind ? { say: saySteps(plan.steps) } : {}), again: plan.again } });
         }
         const { target, shown } = found;
-        const known = target.agent ? null : resumeDraft(msg.instruction, shown);
+        if (msg.text !== undefined && !oneLine(msg.text)) throw new ControlError('Use one line of plain text, up to 2048 characters.');
+        const known = msg.text !== undefined ? { input: msg.text, model: null } : target.agent ? null : resumeDraft(msg.instruction, shown);
         if (!known) {
           onAsk(model);
         }
@@ -522,5 +528,12 @@ export function makeTabControl({ tmux, send, view, onModel = () => {}, behind = 
       if (current === request) close();
     }
   }
-  return { handle, close };
+  // What is there now, for one who does not see it.
+  async function peek({ w, uid }) {
+    const { frame, agent, command, menu, pane } = await inspectKeys({ w, uid });
+    const look = glance(agent ? agent.toLowerCase().split(' ')[0] : command, frame.rows);
+    const atPrompt = !menu && (await inspect(tmux, await view(), { w, uid }, true, { run, format }).then(() => true, () => false));
+    return { pane, rows: frame.rows, program: agent || command, agent, menu, secret: asksSecret(frame), atPrompt, state: look.state, said: look.said.at(-1) ?? '', result: look.result, certain: look.certain };
+  }
+  return { handle, close, peek };
 }

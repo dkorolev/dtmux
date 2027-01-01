@@ -41,7 +41,7 @@ import { journal, errorInfo } from './debug-journal.js';
 
 export const TRACK_OPTION = '@dtmux_tracked';
 export const TRACK_FORMAT = `#{${TRACK_OPTION}}`;
-const REC_OPTION = '@dtmux_rec';
+export const REC_OPTION = '@dtmux_rec';
 const REC_FORMAT = `#{${REC_OPTION}}`;
 
 // 'ended' is a recorded shell that closed. Until then a tab is never done,

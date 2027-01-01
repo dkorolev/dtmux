@@ -8,6 +8,7 @@
 //   dtmux status      say whether it is running, and where
 //   dtmux config      validate ~/.dtmux.yaml and print the effective config
 //   dtmux mcp         serve tracked tabs' summaries to an MCP client over stdio
+//   dtmux mcp --control <tab ID>  one tab, to read and to type into, too
 //   dtmux shell-integration zsh|bash   lines for the shell's rc file
 import fs from 'node:fs';
 import os from 'node:os';
@@ -238,9 +239,9 @@ async function forgetSaved(id, session) {
 }
 
 // Its output is the protocol's alone.
-async function mcp() {
+async function mcp(control = null) {
   const { serveStdio } = await import('../server/mcp.js');
-  await serveStdio();
+  await serveStdio({ control });
   process.exit(0);
 }
 
@@ -264,6 +265,8 @@ const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | c
   config   validate ${CONFIG_PATH} and print the effective config
   mcp      serve the summaries of tracked tabs, read-only, to an MCP client
            over stdin and stdout; works with the daemon stopped
+  mcp --control <tab ID>  let an MCP client read and operate this one open
+           tracked tab, and no other; each action is previewed first
   shell-integration zsh|bash  print lines for your shell's rc file, so a tab
            glows when a long command ends: green, or red when it failed
            (dtmux shell-integration zsh >> ~/.zshrc)`;
@@ -277,7 +280,10 @@ async function cli() {
   else if (cmd === 'restart' && (args.length === 0 || (args.length === 1 && args[0] === '--full'))) await restart(args[0] === '--full');
   else if (cmd === 'shell-integration' && args.length === 1 && SHELLS[args[0]]) process.stdout.write(SHELLS[args[0]]);
   else if (cmd === 'forget-saved' && (args.length === 1 || args.length === 2)) await forgetSaved(...args);
-  else if (!commands[cmd] || args.length) die(`unknown command "${process.argv.slice(2).join(' ')}"\n${USAGE}`, 2);
+  else if (cmd === 'mcp' && args[0] === '--control') {
+    if (args.length !== 2 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(args[1])) die('--control needs the ID of one tracked tab. "Copy dtmux ID" in the menu of the tab has it.', 2);
+    await mcp(args[1]);
+  } else if (!commands[cmd] || args.length) die(`unknown command "${process.argv.slice(2).join(' ')}"\n${USAGE}`, 2);
   else await commands[cmd]();
 }
 
