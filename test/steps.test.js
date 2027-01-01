@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 process.env.DTMUX_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmux-steps-'));
 const { Steps, burstsOf, castStart, cleanSpan, outputTimes, spansOf } = await import('../server/steps.js');
@@ -12,6 +13,10 @@ const { groupHistory } = await import('../public/tab-history.js');
 const { addToHistory } = await import('../server/tracker.js');
 const { durationText, elapsedOf } = await import('../public/step-time.js');
 const { tookText } = await import('../public/tab-summary.js');
+
+const { readClip } = await import('../server/step-replay.js');
+await import('../public/beecast/player.js');
+const { BeeCastController } = globalThis;
 
 const root = process.env.DTMUX_STATE_DIR;
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -26,6 +31,13 @@ function recording(files) {
   }
   return dir;
 }
+const screenAt = (cast, at) => {
+  const c = BeeCastController.create({ data: cast });
+  c.seek(at);
+  const { terminal, dimensions } = c.getState();
+  return { text: terminal.rows.map((runs) => runs.map((r) => r.text).join('').trimEnd()).join('\n').trimEnd(), dimensions };
+};
+const events = (cast) => cast.trim().split('\n').slice(1).map((l) => JSON.parse(l));
 const step = (steps, seen, state, summary, more = {}) => {
   const entry = { at: seen, state, summary, span: steps.peek(seen), rec: 'r', ...more };
   steps.advance(seen, entry);
@@ -154,4 +166,68 @@ test('what is said of a time on the page', () => {
   assert.equal(elapsedOf(null, true), null);
   assert.deepEqual([tookText({ from: 1000, to: 131_000 }), tookText({ from: 1000, to: 13_900, about: true }), tookText(null)], ['2m 10s', '~12s', '']);
   assert.equal(tookText({ from: 1000, to: 2000 }, true, 61_000), '1m 00s');
+});
+
+test('a clip has the step, the screen it began with, its sizes, and nothing typed', async () => {
+  const dir = recording([{ events: [[0, 'o', '$ '], [1, 'i', 'SECRET'], [5, 'r', '40x10'], [6, 'o', 'before\r\n'], [100, 'o', 'one\r\n'], [101, 'r', '50x12'], [103, 'o', 'two\r\n'], [110, 'o', 'after\r\n']], tail: '[111,"o","half' }]);
+  const { cast, notes } = await readClip(dir, { from: T + 100_000, to: T + 103_000 });
+  assert.deepEqual(notes, []);
+  assert.doesNotMatch(cast, /SECRET|after|half/);
+  assert.deepEqual(screenAt(cast, 0), { text: '$ before', dimensions: { columns: 40, rows: 10 } });
+  assert.deepEqual(screenAt(cast, 1.5), { text: '$ before\none', dimensions: { columns: 40, rows: 10 } });
+  assert.deepEqual(screenAt(cast, 99), { text: '$ before\none\ntwo', dimensions: { columns: 50, rows: 12 } });
+  const live = await readClip(dir, { from: T + 100_000, to: T + 103_000 }, { live: true });
+  assert.match(screenAt(live.cast, 99).text, /after$/, 'what came since');
+});
+
+test('a clip goes over from one file to the next', async () => {
+  const dir = recording([
+    { n: 1, events: [[0, 'o', 'one\r\n'], [50, 'o', 'two\r\n']] },
+    { n: 2, at: T + 60_000, cols: 60, dtmux_redraw: true, events: [[0, 'o', '\x1b[H\x1b[2Jone\r\ntwo\r\n'], [5, 'o', 'three\r\n']] },
+  ]);
+  const { cast, notes } = await readClip(dir, { from: T + 50_000, to: T + 65_000 });
+  assert.deepEqual(notes, []);
+  assert.deepEqual(screenAt(cast, 99), { text: 'one\ntwo\nthree', dimensions: { columns: 60, rows: 24 } });
+});
+
+test('what is missing is said, and nothing is shown in its place', async () => {
+  const redraw = { dtmux_redraw: true };
+  const later = recording([{ n: 5, ...redraw, events: [[0, 'o', 'SCREEN'], [30, 'o', 'x']] }]);
+  assert.deepEqual((await readClip(later, { from: T - 60_000, to: T + 30_000 })).notes, ['The start is not kept any more.']);
+  assert.match((await readClip(later, { from: T - 60_000, to: T - 50_000 })).problem, /not kept any more/);
+  assert.match((await readClip(later, { from: T + 60_000, to: T + 70_000 })).problem, /no output of this step/);
+  assert.match((await readClip(later, { from: T + 60_000, to: T + 70_000 }, { remote: true })).problem, /not copied from the machine yet/);
+  assert.deepEqual((await readClip(later, { from: T + 30_000, to: T + 90_000 }, { remote: true })).notes, ['The end is not in the recording yet.']);
+  const hole = recording([{ n: 1, events: [[0, 'o', 'a']] }, { n: 3, at: T + 60_000, ...redraw, events: [[0, 'o', 'S'], [1, 'o', 'b']] }]);
+  assert.deepEqual((await readClip(hole, { from: T, to: T + 61_000 })).notes, ['A part in between is missing.']);
+  const lost = recording([{ events: [[0, 'o', 'a'], [2, 'm', 'dtmux: output before this was lost'], [3, 'o', 'b']] }]);
+  assert.deepEqual((await readClip(lost, { from: T, to: T + 3000 })).notes, ['A part in between is missing.']);
+  assert.match((await readClip(path.join(root, 'none'), { from: T, to: T })).problem, /not kept/);
+});
+
+test('a clip is bounded, and only made of plain files', async () => {
+  const pad = 'x'.repeat(3000);
+  const dir = recording([1, 2, 3].map((n) => ({ n, at: T + n * 10_000, ...(n > 1 ? { dtmux_redraw: true } : {}), events: [[0, 'o', `S${n}`], [1, 'o', pad], [2, 'o', `end${n}`]] })));
+  const { cast, notes } = await readClip(dir, { from: T + 11_000, to: T + 32_000 }, { maxBytes: 7000 });
+  assert.deepEqual(notes, ['Only the last part is shown, as the step is long.']);
+  assert.ok(!cast.includes('S1') && cast.includes('end3') && cast.length < 8000);
+  assert.match((await readClip(dir, { from: T + 31_000, to: T + 32_000 }, { maxBytes: 1000 })).problem, /could not be read/);
+  const secret = path.join(root, 'secret.cast');
+  fs.renameSync(path.join(dir, castName(3)), secret);
+  fs.symlinkSync(secret, path.join(dir, castName(3)));
+  assert.ok((await readClip(dir, { from: T + 31_000, to: T + 32_000 })).problem);
+  const link = path.join(root, 'link');
+  fs.symlinkSync(dir, link);
+  assert.ok((await readClip(link, { from: T + 11_000, to: T + 12_000 })).problem);
+  const abort = new AbortController();
+  abort.abort();
+  assert.ok((await readClip(dir, { from: T + 11_000, to: T + 12_000 }, { signal: abort.signal })).problem);
+});
+
+test('the player is the one that its note names', () => {
+  const dir = new URL('../public/beecast/', import.meta.url);
+  const note = fs.readFileSync(new URL('README.md', dir), 'utf8');
+  for (const name of ['player.js', 'player.css', 'LICENSE']) assert.ok(note.includes(`${createHash('sha256').update(fs.readFileSync(new URL(name, dir))).digest('hex')}  ${name}`), name);
+  assert.match(fs.readFileSync(new URL('LICENSE', dir), 'utf8'), /MIT License/);
+  assert.doesNotMatch(fs.readFileSync(new URL('player.js', dir), 'utf8'), /https?:\/\/(?!www\.w3\.org)/, 'nothing from elsewhere');
 });

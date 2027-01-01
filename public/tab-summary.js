@@ -189,15 +189,18 @@ function arrange(parent, wanted) {
 // How long a step took, from its first output to its last. `about`: worked out
 // from the files later. `running`: it goes on, and tick() counts.
 export const tookText = (span, running = false, now = Date.now()) => (span ? `${span.about ? '~' : ''}${durationText(elapsedOf(span, running, now))}` : '');
-function makeElapsed() {
-  const chip = el('span', 'took');
+// It is the button that plays the step (step-replay.js). `name`: what it is of.
+function makeElapsed(name) {
+  const chip = el('button', 'took elapsed');
+  chip.type = 'button';
   let shown = [null, false];
   const show = () => {
     const [span, running] = shown;
     put(chip, tookText(span, running));
     chip.hidden = !span;
     const said = span ? `${running ? 'Going on for' : 'Took'} ${span.about ? 'about ' : ''}${durationText(elapsedOf(span, running))}, from output to output` : '';
-    chip.setAttribute('aria-label', said);
+    chip.title = said;
+    chip.setAttribute('aria-label', span ? `${name}: replay it. ${running ? 'It goes on.' : `Took ${span.about ? 'about ' : ''}${durationText(elapsedOf(span))}.`}` : '');
   };
   return { el: chip, tick: () => shown[1] && show(), set: (span, running = false) => ((shown = [span ?? null, running]), show()) };
 }
@@ -208,10 +211,10 @@ const byRules = (e) => ({ rules: e?.model === 'rules' });
 // One thing in the history, with its other wordings folded away. `first`: when
 // it was first said, which stays while it is said again.
 const DETAIL = { done: 'Done', decisions: 'Decision', open: 'Still open' };
-function historyRow({ first, state }) {
+function historyRow({ first, state }, replay) {
   const li = el('li');
   const time = makeTime('At');
-  const elapsed = makeElapsed();
+  const elapsed = makeElapsed('This step');
   const when = el('span', 'times');
   when.append(time.el, elapsed.el);
   const what = el('span', 'state', stateWord(state));
@@ -225,10 +228,12 @@ function historyRow({ first, state }) {
   body.append(text, more);
   li.append(when, what, body);
   let shown = null;
-  return {
+  let now = null; // the row as it is told now
+  const row = {
     el: li,
     is: (h) => h.first === first && h.state === state,
     update(h) {
+      now = h;
       time.set(h.at);
       elapsed.set(h.span);
       putText(text, h.summary, byRules(h));
@@ -245,18 +250,22 @@ function historyRow({ first, state }) {
       }));
     },
   };
+  // Of the row as it is then: what it tells of can have been seen again.
+  replay?.attach(li, elapsed.el, () => now?.span && now.rec && { ask: { rec: now.rec, at: now.at }, title: `${stateWord(now.state)} · ${now.span.about ? 'about ' : ''}${durationText(elapsedOf(now.span))}` });
+  return row;
 }
 
 // `onTerminal()`, `onAsk()`, `onSplit()`, `onSummary()`, `onMenu(x, y)`. Those that
-// are left out have no button. Returns { el, update(name, status), tick(),
+// are left out have no button. `replay`: attach() as in step-replay.js. Returns { el, update(name, status), tick(),
 // focus() }; tick() moves the clock, and is to be called each second.
-export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }) {
+export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu, replay = null }) {
   const box = el('section', 'tab-summary');
   box.tabIndex = -1;
   box.setAttribute('aria-label', 'Tab summary');
   const card = el('div', 'card');
   const clock = el('time', 'clock');
-  const elapsed = makeElapsed();
+  const elapsed = makeElapsed('What it does now');
+  let step = null; // the present one, with { title }
   const tick = () => (put(clock, clockText()), elapsed.tick());
   const head = el('div', 'head');
   const state = el('span', 'state');
@@ -283,6 +292,8 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }
   buttons.append(...[onAsk && ask, back, onSplit && split, onSummary && alone, more].filter(Boolean));
   head.append(state, elapsed.el, name, buttons);
   const summary = el('p', 'summary');
+  // Its text plays it as well. The button is outside of it.
+  replay?.attach(summary, elapsed.el, () => step && { ask: { now: true }, title: step.title });
   summary.setAttribute('aria-live', 'polite');
   const report = el('dl', 'report');
   let reportSig = null;
@@ -329,7 +340,9 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }
     const keepPlace = holdPlace();
     tick();
     const s = status?.state ?? 'starting';
-    elapsed.set(status?.summary ? status.step : null, s === 'working' && Boolean(status?.recording) && !isStale(status));
+    const running = s === 'working' && Boolean(status?.recording) && !isStale(status);
+    elapsed.set(status?.summary ? status.step : null, running);
+    step = status?.summary && status.step ? { title: `${stateWord(s)} · ${running ? 'so far' : `${status.step.about ? 'about ' : ''}${durationText(elapsedOf(status.step))}`}` } : null;
     const look = isStale(status) ? 'unavailable' : s;
     if (state.dataset.state !== look) state.dataset.state = look;
     const at = MACHINE_WORDS[status?.machine?.state] ?? 'Not connected';
@@ -362,7 +375,7 @@ export function makeTabSummary({ onTerminal, onAsk, onSplit, onSummary, onMenu }
     // takes neither the focus nor a selection from it.
     const left = new Set(rows);
     rows = past.map((h) => {
-      const row = [...left].find((old) => old.is(h)) ?? historyRow(h);
+      const row = [...left].find((old) => old.is(h)) ?? historyRow(h, replay);
       left.delete(row);
       row.update(h);
       row.at = h.at;

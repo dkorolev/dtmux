@@ -1,10 +1,11 @@
 // Just enough of a page for the parts of public/ that make their own elements.
 export class FakeElement {
   constructor(tag) {
-    Object.assign(this, { tag, children: [], parent: null, listeners: {}, attributes: {}, dataset: {}, style: {}, className: '', own: '', hidden: false, disabled: false, value: '', scrollHeight: 40, scrollTop: 0, selectionStart: 0, selectionEnd: 0 });
+    Object.assign(this, { tag, children: [], parent: null, listeners: {}, attributes: {}, dataset: {}, style: Object.defineProperty({}, 'setProperty', { value(k, v) { this[k] = v; } }), className: '', own: '', hidden: false, disabled: false, value: '', scrollHeight: 40, scrollTop: 0, selectionStart: 0, selectionEnd: 0 });
     const names = () => new Set(this.className.split(' ').filter(Boolean));
     this.classList = {
       contains: (n) => names().has(n),
+      add: (n) => this.classList.toggle(n, true),
       toggle: (n, on = !names().has(n)) => {
         const all = names();
         if (on) all.add(n);
@@ -23,6 +24,8 @@ export class FakeElement {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
   setAttribute(k, v) { this.attributes[k] = v; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter((f) => f !== fn); }
+  get isConnected() { return document.body.contains(this); }
   contains(other) { for (let e = other; e; e = e.parent) if (e === this) return true; return false; }
   focus() { if (!this.disabled) document.activeElement = this; }
   setSelectionRange(a, b) { [this.selectionStart, this.selectionEnd] = [a, b]; }
@@ -45,6 +48,7 @@ export function fakePage() {
   globalThis.document = {
     body, activeElement: body, visibilityState: 'visible',
     createElement: (tag) => new FakeElement(tag),
+    createTextNode: (text) => Object.assign(new FakeElement('#text'), { own: String(text) }),
     addEventListener: (type, fn) => (listeners[type] ??= []).push(fn),
     fire: (type) => listeners[type]?.forEach((fn) => fn({ type })),
   };

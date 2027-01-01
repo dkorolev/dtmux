@@ -26,6 +26,8 @@
 //                                         a resume command showed up on a pane
 //   saved  { windows: [{ id, name, dir, branch, agent, remote }], order? }
 //                                         windows saved when dtmux last stopped
+//   step-replay { q, cast, notes } or { q, problem }
+//                                         a step to play (step-replay.js)
 //   tracking { w, status }                a tracked tab's state, summary and history
 //                                         (trackStatus in tracker.js)
 //   tab-control { id, ticket, program, agent, input, model } or { id, sent }
@@ -88,7 +90,7 @@ import { canTrack, pageRemotes } from './remote-config.js';
 import { WATCH_FORMAT, WATCH_OPTION, parseWatch, parseWatchInput, watchCommand, watchInputProblem, watchTarget, watchValue } from './tmux-watch.js';
 import { SPLIT_HOOK, remoteAction, actionKeys } from './remote-keys.js';
 import { VIEW_FORMAT, VIEW_SUBSCRIPTION, parseView, viewCommand } from './tab-view.js';
-import { TRACK_FORMAT, TRACK_OPTION, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
+import { TRACK_FORMAT, TRACK_OPTION, replayOf, trackArgs, trackCommands, trackStatus, trackerEvents, wakeTracker } from './tracker.js';
 import { listPanes, agentsByPane, panesOf, trackedOf, windowAgent } from './window-panes.js';
 import { events as containerEvents, containerStatus, ensureImage } from './gh-check.js';
 import { hostStatus, cleanCheck, machineStatus, instrument, uninstrument } from './gh-remote.js';
@@ -1032,11 +1034,28 @@ function bridge(ws, opts) {
     );
   }
 
+  // A step of a tracked tab in this session, to play. One at a time: the page
+  // shows one, and asking for the next, or for none, ends the one before.
+  let replay = null;
+  async function sendReplay({ q, w: id, now, rec, at }) {
+    replay?.abort();
+    replay = null;
+    const w = view.windows.find((x) => x.id === id && x.tracked && x.uid);
+    if (!Number.isSafeInteger(q) || !w || !(now === true || (typeof rec === 'string' && Number.isFinite(at)))) return;
+    const mine = (replay = new AbortController());
+    const clip = await replayOf(w.uid, now === true ? { now } : { rec, at }, { signal: mine.signal });
+    if (replay !== mine) return;
+    replay = null;
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'step-replay', q, ...clip }));
+  }
+
   ws.on('message', onMessage);
   ws.on('close', detach);
   function detach() {
     journal('session.bridge.detach', { session, windowCount: view.windows.length, paneCount: view.panes.length, pendingCommands: tmux.pendingCommands });
     control.close();
+    replay?.abort();
+    replay = null;
     ws.off('message', onMessage);
     ws.off('close', detach);
     savedEvents.off('change', onSavedChange);
@@ -1065,6 +1084,9 @@ function bridge(ws, opts) {
     switch (msg.t) {
       case 'tab-control':
         control.handle(msg);
+        break;
+      case 'step-replay':
+        sendReplay(msg);
         break;
       case 'tab-view': {
         // The page goes by what tmux says again once it is told that this is done.

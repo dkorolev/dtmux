@@ -2042,3 +2042,124 @@ body {
 .tab-summary [hidden] {
   display: none;
 }
+.tab-summary button.elapsed {
+  flex: none;
+  min-width: 6.5em;
+  padding: 1px 8px;
+  border-radius: 10px;
+  color: #999;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-align: left;
+  white-space: nowrap;
+}
+.tab-summary button.elapsed:not(:disabled)::before {
+  content: '▶';
+  margin-right: 5px;
+  font-size: 0.75em;
+}
+.tab-summary button.elapsed:disabled {
+  border-color: transparent;
+  cursor: default;
+}
+.tab-summary button.elapsed[aria-expanded='true'] {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+.tab-summary .times {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.split-panel .tab-summary .times {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+/* A step, played next to where it is told (step-replay.js). */
+.step-replay {
+  position: fixed;
+  z-index: 40;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--bar-border);
+  border-radius: 6px;
+  background: #121417;
+  color: #cdd3dc;
+  box-shadow: 0 8px 30px rgb(0 0 0 / 55%);
+  font-size: 13px;
+  outline: none;
+  overscroll-behavior: contain;
+}
+.step-replay.pinned {
+  border-color: var(--accent);
+}
+.step-replay .head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px;
+}
+.step-replay .head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-replay .head .hint {
+  color: #999;
+  white-space: nowrap;
+}
+.step-replay.pinned .head .hint {
+  display: none;
+}
+.step-replay .head button {
+  padding: 2px 8px;
+  border: 1px solid var(--bar-border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.step-replay .head button:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}
+.step-replay .said {
+  margin: 0;
+  padding: 4px 8px 6px;
+  color: #999;
+}
+.step-replay .said.bad {
+  color: #ff6b6b;
+}
+.step-replay .said[hidden] {
+  display: none;
+}
+.step-replay .beecast-player {
+  --beecast-control-height: 34px;
+  --beecast-font-terminal: var(--step-font, 11px) / 1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  border-radius: 0;
+}
+.step-replay .sp-bar {
+  padding: 4px 8px;
+}
+/* All of a large screen would be too small to read: it scrolls instead. */
+.step-replay .sp-screen-box {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* The bar has a button for that. This would cover what is to be seen. */
+.step-replay .sp-overlay {
+  display: none;
+}
+@media (max-width: 560px) {
+  .step-replay .head .hint {
+    display: none;
+  }
+}

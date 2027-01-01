@@ -25,7 +25,7 @@ import { TMUX_BIN, TMUX_SOCKET, tmuxArgs, quote } from './tmux-control.js';
 import { recorderExec } from './locate.js';
 import { CastTail, readRecent, listCasts } from './cast-reader.js';
 import { cleanReport, workOf } from './agent-report.js';
-import { clip, isRepeat, joinSpans } from '../public/tab-history.js';
+import { clip, groupHistory, isRepeat, joinSpans } from '../public/tab-history.js';
 import { Steps, burstsOf, cleanSpan, spansOf } from './steps.js';
 import { REC_PATTERN, REC_ERROR_OPTION } from './cast-recorder.js';
 import { AlertScanner } from './pane-alerts.js';
@@ -35,6 +35,7 @@ import { canTrack } from './remote-config.js';
 import { LINK_OPTION, STAGES, STAGE_OPTION, lifecycle, linkValue, makeLinkWriter } from './readiness.js';
 import { RemoteFollow } from './remote-follow.js';
 import { REMOTE_REC } from './remote-recording.js';
+import { PROBLEMS, readClip } from './step-replay.js';
 import { sourceText } from './pane-watcher.js';
 import { softWraps } from './soft-wraps.js';
 import { journal, errorInfo } from './debug-journal.js';
@@ -327,6 +328,21 @@ export function trackStatus(uid) {
 }
 
 // A page made or saw a tracked tab: look at tmux now.
+// A step that the page was shown, as a clip to play: { cast, notes } or
+// { problem }. `asked`: { now: true } for the present one, or { rec, at } of a
+// row. What it is of, and in which file, is only ever taken from here.
+const REC_ID_NAME = /^\d+-\d+(-\d+)?$/;
+export async function replayOf(uid, asked, { signal } = {}) {
+  const t = tabs.get(uid);
+  if (!t) return { problem: PROBLEMS.unknown };
+  const same = (h) => h.at === asked.at && h.rec === asked.rec;
+  const row = asked.now ? null : groupHistory(t.history, trackStatus(uid)).find(same) ?? t.history.find(same);
+  const step = asked.now ? t.step : row;
+  const span = asked.now ? step : row?.span;
+  if (!span || !step.rec || !(REC_ID_NAME.test(step.rec) || REMOTE_REC.test(step.rec))) return { problem: PROBLEMS.unknown };
+  return readClip(path.join(RECORDINGS_DIR, uid, step.rec), span, { remote: Boolean(t.link), live: Boolean(asked.now && t.state === 'working' && t.recording), signal });
+}
+
 export const wakeTracker = () => running?.wake();
 
 function newTab(uid, store) {
