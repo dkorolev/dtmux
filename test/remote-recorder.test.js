@@ -23,6 +23,8 @@ const envOf = (home, more) => {
 };
 const outputOf = (text) => text.split('\n').slice(1, -1).map(JSON.parse).filter(([, kind]) => kind === 'o').map(([, , data]) => data).join('');
 
+const hasOutput = (file) => fs.readFileSync(file, 'utf8').split('\n').slice(1, -1).some((line) => JSON.parse(line)[1] === 'o');
+
 // All it sends to someone who has `have`, until it is live.
 async function ask(home, have) {
   const child = spawn('python3', ['-I', recorder, 'follow'], { env: envOf(home), stdio: ['pipe', 'pipe', 'ignore'] });
@@ -48,16 +50,35 @@ test('a recording goes on over its files, keeps the newest, and says what is gon
   // No locale, and characters that are cut in two by the pipe.
   const child = spawn('python3', ['-I', recorder, 'record', REC, '80x24', '%0'], { env: envOf(home, { LC_ALL: 'C', DTMUX_TRACKED_MAX_CAST: '400' }), stdio: ['pipe', 'ignore', 'ignore'] });
   const exited = once(child, 'exit');
+  child.stdin.on('error', () => {}); // it is gone: its exit says more
+  const dir = path.join(home, '.dtmux/tracked', REC);
   const all = Buffer.from(Array.from({ length: 24 }, (_, i) => `${i} só café → ${'─'.repeat(150)}\r\n`).join(''));
   const size = Math.ceil(all.length / 24) + 1;
-  for (let at = 0; at < all.length; at += size) {
-    child.stdin.write(all.subarray(at, at + size));
-    await delay(120); // one write after another: a file ends with a write
+  try {
+    // Each part fills a file. The next one waits until that is written, or a slow
+    // recorder would read both at once, into one file.
+    for (let at = 0, filled = 0; at < all.length; at += size) {
+      child.stdin.write(all.subarray(at, at + size));
+      for (const until = Date.now() + 10_000; ; await delay(10)) {
+        const newest = listCasts(dir).at(-1);
+        if (newest?.number > filled && hasOutput(newest.file)) {
+          filled = newest.number;
+          break;
+        }
+        assert.deepEqual([child.exitCode, child.signalCode], [null, null], 'the recorder runs');
+        assert.ok(Date.now() < until, `a file after ${filled}, with output`);
+      }
+    }
+    child.stdin.end();
+    assert.deepEqual(await exited, [0, null]);
+  } finally {
+    // It ignores the milder signals.
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await exited;
+    }
   }
-  child.stdin.end();
-  assert.deepEqual(await exited, [0, null]);
 
-  const dir = path.join(home, '.dtmux/tracked', REC);
   const casts = listCasts(dir);
   const [first, last] = [casts[0].number, casts.at(-1).number];
   assert.equal(casts.length, KEPT);
