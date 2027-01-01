@@ -4,6 +4,8 @@
 import { stripVTControlCharacters } from 'node:util';
 import { AlertScanner } from './pane-alerts.js';
 import { agentOf } from './pane-info.js';
+import { unwrap } from './soft-wraps.js';
+import { withoutRecap, withoutOffered } from './screen-text.js';
 import { agentMeta, chooseEvidence, compose, evidenceOf, isCrowded, isStatusLine, pickByRules, splitPanel, withMeta, workOf } from './agent-report.js';
 import { SUSPENDED, exitText, hintBefore, isGenuine, startsAgent, typedIn, withoutIds } from './agent-exit.js';
 import { DEFAULT_MODEL, clean, concise, isBadAnswer, modelProblem, retainOllama, summarizeScreen } from './watcher-ollama.js';
@@ -175,6 +177,20 @@ function markers(tab, events) {
   }
 }
 
+// A shell's long lines in one piece again, where the terminal broke them.
+function unwrapped({ text, cols }) {
+  if (!(cols > 20)) return text;
+  let out = '';
+  for (const row of text.split('\n')) out += row + (row.length === cols && !/^[-─━═│]+$/.test(row) ? '' : '\n');
+  return out;
+}
+
+// The same for an agent, which has lists, and by what tmux knows of its rows.
+function inOnePiece({ wraps, ...frame }) {
+  const { lines } = unwrap(frame.text.split('\n'), wraps);
+  return { ...frame, text: lines.join('\n') };
+}
+
 // The screen without a command that is still being typed: that is no news.
 // `prompt`: the one that was seen empty, as some are not known by their looks.
 function withoutTyped(text, prompt) {
@@ -240,9 +256,66 @@ function ranText(typed, output) {
   return concise(`${ranWhat(typed)}${said ? ` ${said}` : last ? ` ${output.length > 1 ? 'Last output:' : 'Output was'} ${last}.` : ''}`);
 }
 
+// A tool that Claude Code has called can wait for its user in a window of its
+// own, while the spinner goes on. Only its latest line says so:
+//   ⏺ Calling preview 2 times, running 2 shell commands · 1m 7s…
+//     ⎿  Waiting for you in Preview: Send keys?
+//   ✻ Working… (6m 39s · ↓ 23.0k tokens)
+// It counts while that call is out and nothing has come since, and only from
+// the tool that it names: not in what a command printed or somebody quotes,
+// which has another line in the first column above it. -> "Preview: Send keys?" or null
+const HELD = /^\s*⎿\s+Waiting for you in ([\p{L}\d][\p{L}\d .-]{0,30}): (\S.*)$/u;
+const AT_WORK = /^[✻✶✳✽✢·*⠁-⣿] \S.*…/;
+function heldFor(text) {
+  const rows = stripVTControlCharacters(text).split('\n').map((row) => row.trimEnd()).filter(Boolean);
+  const at = rows.findLastIndex((row) => HELD.test(row));
+  if (at < 0) return null;
+  let [, where, asks] = HELD.exec(rows[at]);
+  let next = at + 1;
+  for (; /^\s{2,}[^\s⏺⎿❯│]/.test(rows[next] ?? ''); next++) asks += ' ' + rows[next].trim();
+  const after = rows.slice(next);
+  if (!AT_WORK.test(after[0] ?? '') && !(/^[-─━]{3,}/.test(after[0] ?? '') && after.some((row) => INTERRUPT.test(row)))) return null;
+  if (after.some((row) => /^⏺/.test(row))) return null;
+  const from = rows.slice(0, at).findLastIndex((row) => /^[⏺❯›✻]/.test(row));
+  const call = from < 0 ? '' : rows.slice(from, at).join(' ');
+  if (!/^⏺ Calling .*…/.test(call) || !call.toLowerCase().includes(where.split(' ')[0].toLowerCase())) return null;
+  return `${where}: ${clean(asks).slice(0, 180)}`;
+}
+
+// While a tool is out, Claude Code blinks the mark of its line, and counts the
+// seconds in it. Neither is news:
+//   ⏺ Calling preview 2 times · 1m 7s…      Calling preview 2 times · 1m 8s…
+// -> the frame with the mark there and without the time, nor a recap that came by
+// itself. It keeps its rows.
+const DOING = /^\p{Lu}\p{L}+ing\b.*…(?: \([^()]*\))?$/u;
+const CALL = /^[\p{L}][\w.:-]*(?: - [\w-]+)?(?: \(MCP\))?\(/u; // Bash(npm test), over its output
+const SO_FAR = / · (?:\d+h ?)?(?:\d+m ?)?\d+s(?=…)/;
+function withoutTrimmings(frame, agent) {
+  frame = { ...frame, text: withoutOffered(frame.text.split('\n')).join('\n') };
+  if (agent !== 'Claude Code') return frame;
+  const rows = withoutRecap(frame.text.split('\n'), 'Claude Code');
+  const shown = rows.map((row) => stripVTControlCharacters(row).trimEnd());
+  for (let from = 0, end; from < rows.length; from = end) {
+    // A block: up to an empty row or one that starts in the first column.
+    for (end = from + 1; shown[from] && end < rows.length && /^\s/.test(shown[end]); end++);
+    if (!/^(?:⏺ | {2}[^\s⎿])/.test(shown[from])) continue;
+    const output = shown.slice(from, end).findIndex((row) => /^\s*⎿/.test(row));
+    const stop = output < 0 ? end : from + output;
+    const line = (at) => shown.slice(at, stop).map((row) => row.trim()).join(' ').replace(/^⏺ /, '');
+    // Right under what was said before it, with no row between, too.
+    let at = stop - 1;
+    while (at > from && !(/[.!?:]$/.test(shown[at - 1]) && (DOING.test(line(at)) || (output >= 0 && CALL.test(line(at)))))) at--;
+    if (DOING.test(line(at))) rows.splice(at, stop - at, '⏺ ' + line(at).replace(SO_FAR, ''), ...Array(stop - at - 1).fill(''));
+    else if (output >= 0 && CALL.test(line(at))) rows[at] = '⏺ ' + shown[at].trim().replace(/^⏺ /, '');
+  }
+  return { ...frame, text: rows.join('\n') };
+}
+
 function observe(tab, frame) {
   const command = frame.command || tab.pane.command || '';
   const agent = agentOf(command);
+  if (agent) frame = withoutTrimmings(frame, agent);
+  else frame = { ...frame, text: unwrapped(frame) };
   if (SHELL.test(command) && !tab.pane.dead && !tab.running && tab.sample && (tab.sample.rules.state === 'idle' || !SHELL.test(tab.sample.command)))
     frame = { ...frame, text: withoutTyped(frame.text, tab.prompt) };
   if (agent) Object.assign(tab, { was: agent, left: null });
@@ -276,6 +349,8 @@ function observe(tab, frame) {
     return { command, text: '', rules, certain: true, version: tab.version, needsModel: false, event: true };
   }
   if (after.suspended) return { command, text: '', rules: { state: 'idle', summary: `${after.suspended} is suspended.` }, certain: true, version: tab.version, needsModel: false, event: true };
+  const held = agent === 'Claude Code' && !tab.pane.dead && proof?.state !== 'logged-out' ? heldFor(frame.text) : null;
+  if (held) proof = { state: 'waiting', summary: `${agent} needs you in ${held}`, quoted: true };
   // A turn or a command that ended leaves the tab ready for the next.
   const over = proof?.over;
   if (over || (agent && asked)) proof = undefined; // a new request overtakes what is above it
@@ -564,8 +639,9 @@ export function createPaneWatcher({ onUpdate, journal = () => {}, now = Date.now
       if (!tab.sample) await recoverMarkers(tab);
       if (tab.cancel.signal.aborted) return;
       const version = tab.version;
-      const frame = tab.pane.dead ? { text: '' } : await tab.pane.capture({ lines: 20 });
+      let frame = tab.pane.dead ? { text: '' } : await tab.pane.capture({ lines: 20 });
       if (tab.cancel.signal.aborted || version !== tab.version) return;
+      if (frame.wraps && agentOf(frame.command || tab.pane.command || '')) frame = inOnePiece(frame);
       const sample = { ...observe(tab, frame), source: frame.source };
       const prev = tab.sample;
       const same = prev && prev.version === sample.version && prev.command === sample.command && prev.rules.state === sample.rules.state;

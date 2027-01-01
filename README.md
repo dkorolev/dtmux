@@ -405,6 +405,12 @@ look them up anywhere else, and leaves out what is not on the screen. The line
 **Earlier** folds repeated summaries into one row with a count. Open the row for
 its other wordings and details.
 
+When a tool that Claude Code called waits for you in a window of its own, the
+tab reads as waiting and says where and for what, for as long as that call is
+out. A recap that Claude Code shows by itself after a pause, the commands an
+agent offers while you type one, a blinking mark and a running clock are not
+news. A line that a narrow terminal broke is read in one piece.
+
 When a coding agent exits, the summary says so once the shell is back, and that
 the session can be resumed if the agent printed how. A suspended agent and one
 that lost its connection are told apart. The resume command and its session ID
@@ -662,6 +668,8 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `public/tab-history.js`    | folds repeated summaries                             |
 | `public/inline-code.js`    | shows commands and output in a summary as code       |
 | `server/agent-exit.js`     | tells how a coding agent's session ended             |
+| `server/soft-wraps.js`     | finds the rows that the terminal broke               |
+| `server/screen-text.js`    | leaves out what on an agent's screen is no news      |
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |

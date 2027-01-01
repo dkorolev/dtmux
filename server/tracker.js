@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { RECORDINGS_DIR } from './paths.js';
 import { SummaryLog, readTail } from './summary-store.js';
@@ -35,6 +35,7 @@ import { LINK_OPTION, STAGES, STAGE_OPTION, lifecycle, linkValue, makeLinkWriter
 import { RemoteFollow } from './remote-follow.js';
 import { REMOTE_REC } from './remote-recording.js';
 import { sourceText } from './pane-watcher.js';
+import { softWraps } from './soft-wraps.js';
 import { journal, errorInfo } from './debug-journal.js';
 
 export const TRACK_OPTION = '@dtmux_tracked';
@@ -200,11 +201,15 @@ const MAX_CAPTURE = 64 * 1024;
 export async function capture(paneId, { lines = 0 } = {}) {
   const back = Math.max(0, Math.min(500, Math.trunc(Number(lines)) || 0));
   const format = ['#{pane_current_command}', '#{pane_width}', '#{pane_height}', '#{alternate_on}', '#{pane_title}'].join('\t');
-  const out = await tmux('display', '-p', '-t', paneId, format, ';', 'capture-pane', '-p', '-S', String(-back), '-t', paneId);
+  // The same rows twice, the second time with those that the terminal broke in one.
+  const mark = randomUUID();
+  const [out, joined = ''] = (await tmux('display', '-p', '-t', paneId, format, ';', 'capture-pane', '-p', '-S', String(-back), '-t', paneId, ';', 'display', '-p', mark, ';', 'capture-pane', '-p', '-J', '-S', String(-back), '-t', paneId)).split(`${mark}\n`);
   const nl = out.indexOf('\n');
   const [command, cols, rows, alternate, ...title] = out.slice(0, nl).split('\t');
   const text = out.slice(nl + 1).trimEnd();
-  return { text: text.slice(-MAX_CAPTURE), command, title: title.join('\t'), cols: Number(cols), rows: Number(rows), alternate: alternate === '1', at: Date.now() };
+  // Which rows the terminal broke, see soft-wraps.js.
+  const wraps = text.length <= MAX_CAPTURE ? softWraps(text.split('\n'), joined.trimEnd().split('\n'), Number(cols)) : null;
+  return { text: text.slice(-MAX_CAPTURE), ...(wraps?.size ? { wraps } : {}), command, title: title.join('\t'), cols: Number(cols), rows: Number(rows), alternate: alternate === '1', at: Date.now() };
 }
 
 // The rules answer at once, count along ("3/14"), and the model words the same
