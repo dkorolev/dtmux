@@ -15,7 +15,7 @@ export function controlProblem(tab, panes, status) {
 
 // What Preview does with the text of the tab.
 const LOCALLY = 'To go back to an agent that just exited, type “Resume the coding agent”. That is prepared on this computer without a model.';
-export const disclosure = () => `A local model gets your instruction and the recent text of this terminal. ${LOCALLY}`;
+export const disclosure = () => `A local model gets your instruction and the recent text of this terminal. Of a list of saved sessions it gets only how old they are. ${LOCALLY}`;
 // The same in short. The rest unfolds below it.
 export const inShort = () => 'A local model drafts the line, on this computer.';
 // Where the line in the preview is from.
@@ -29,8 +29,11 @@ export function origin({ model, resume, own }) {
 // Before a line that resumes a session: what it goes by.
 export const resumeText = ({ resume, exit }) => (resume === 'session' && exit ? `${exit} This resumes the session it named. ` : '');
 
-const INTERRUPTED = { kind: 'error', title: 'Check the terminal', text: 'Interrupted while sending. The text may be in the tab.', terminal: true, keep: true };
-const CHOICES = { session: 'Choose a session in the terminal', item: 'Choose an item in the terminal' };
+const INTERRUPTED = { kind: 'error', title: 'Check the terminal', text: 'Interrupted while sending. Some of it may have got there.', terminal: true, keep: true };
+const LISTS = {
+  session: { kind: 'info', title: 'A list of sessions is open', text: 'Say which one to open, such as “the latest”.' },
+  item: { kind: 'info', title: 'A list is open', text: 'Say what to choose, such as “the second one”.' },
+};
 
 const el = (tag, className, text) => {
   const e = document.createElement(tag);
@@ -49,6 +52,8 @@ const CLICK_GUARD_MS = 600;
 const SLOW_MS = 3000; // from here on the seconds are counted
 const LONG_MS = 12_000;
 const LOST_MS = 60_000; // the daemon gives up well before that
+const PRESSED = { no: 'Nothing pressed', yes: 'Stopped part-way', unknown: 'Not known how far it got' };
+const MOST_LOOKS = 3; // plans in a row that only lead to the next one
 const PASTED = {
   no: 'Nothing sent',
   yes: 'Pasted, but not submitted',
@@ -175,6 +180,13 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     consentRow.append(refuse, allow);
     consent.append(consentText, consentRow);
     consent.hidden = true;
+    // What is pressed, where no line can be typed. It has the focus for a key
+    // that approves it.
+    const steps = el('div', 'steps');
+    steps.tabIndex = 0;
+    steps.setAttribute('role', 'group');
+    const [stepsTitle, stepsAbout, stepsKeys] = [el('strong'), el('p'), el('div', 'press')];
+    steps.append(stepsTitle, stepsKeys, stepsAbout);
     const buttons = el('div', 'buttons');
     const mic = el('button', 'mic', 'Dictate');
     const newer = el('button', '', 'Use the new draft');
@@ -193,7 +205,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     buttons.append(hint, newer, cancel, generate, submit);
     // The buttons stay below what scrolls, so they never cover it.
     const fields = el('div', 'fields');
-    fields.append(request.label, consent, preview.label, what, more);
+    fields.append(request.label, consent, preview.label, steps, what, more);
     root.append(fields, callout, buttons);
     for (const b of [mic, newer, cancel, generate, submit, refuse, allow, show]) b.type = 'button';
 
@@ -218,7 +230,10 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     let stoppedAt = -Infinity;
     const choiceNow = () => (isStale(statusOf(tab)) ? null : statusOf(tab)?.choice ?? null);
     let choice = choiceNow(); // the agent shows a list, as its status says
-    let choosing = CHOICES[choice] ?? ''; // the same, unless a look since said otherwise
+    // Keys to press instead of a line to type, as they were approved: { title,
+    // about, question, keys, again }.
+    let plan = null;
+    let looks = 0;
     let voice = ''; // what dictation is doing, ahead of any message
     let problem = '';
     let disposed = false;
@@ -276,12 +291,12 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         const long = now() - since >= LONG_MS ? ' This takes longer than usual. You can cancel it.' : '';
         return { kind: 'busy', title: asked ? `${asked} is drafting the line` : 'Looking at the terminal', text: `Nothing is sent to it yet.${long}` };
       }
-      if (phase === 'sending') return { kind: 'busy', title: `Sending to ${tab.name}`, text: '' };
+      if (phase === 'sending') return plan ? { kind: 'busy', title: `Pressing keys in ${tab.name}`, text: 'Each step is checked on the screen.' } : { kind: 'busy', title: `Sending to ${tab.name}`, text: '' };
       if (message?.keep) return message;
       if (offline) return { kind: 'warn', title: 'Not connected to dtmux', text: 'What you typed stays here.' };
       if (problem) return { kind: 'warn', title: 'Preview blocked', text: problem };
-      if (choosing) return { kind: 'warn', title: message?.kind === 'ok' ? `${message.title}. ${choosing}` : choosing, text: 'Your instruction stays here.', terminal: true };
-      if (phase === 'review' && flaw()) return { kind: 'warn', title: 'Not ready to send', text: flaw() };
+      if (!message && phase === 'write' && LISTS[choice] && !tab.remote) return LISTS[choice];
+      if (phase === 'review' && !plan && flaw()) return { kind: 'warn', title: 'Not ready to send', text: flaw() };
       return message;
     }
     function render() {
@@ -294,14 +309,12 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       preview.input.readOnly = sending || drafting;
       preview.label.hidden = !hasLine();
       submit.hidden = !reviewing;
-      submit.disabled = speaking() || phase !== 'review' || !ticket || Boolean(flaw());
+      submit.disabled = speaking() || phase !== 'review' || !ticket || (!plan && Boolean(flaw()));
       generate.hidden = reviewing;
       generate.disabled = speaking() || drafting || Boolean(problem) || offline || !request.input.value.trim();
-      // What to do first is in the terminal, so that is the button to see.
-      generate.classList.toggle('primary', !note?.terminal);
-      show.classList.toggle('primary', Boolean(note?.terminal));
-      put(asking.label, drafting ? (asked ? 'Thinking…' : 'Checking…') : choosing ? 'Check again' : phase === 'stale' ? 'Preview again' : 'Preview');
-      put(giving.label, sending ? 'Sending…' : 'Paste + Enter');
+      put(asking.label, drafting ? (asked ? 'Thinking…' : 'Checking…') : phase === 'stale' ? 'Preview again' : 'Preview');
+      put(giving.label, sending ? (plan ? 'Pressing…' : 'Sending…') : plan ? 'Send keys' : 'Paste + Enter');
+      steps.hidden = !reviewing || !plan;
       const waited = now() - since;
       for (const [{ button, time }, on] of [[asking, drafting], [giving, sending]]) {
         button.classList.toggle('busy', on);
@@ -309,8 +322,8 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       }
       newer.hidden = phase !== 'review' || !other;
       put(newer, other?.mine ? 'Use my edited line' : 'Use the new draft');
-      cancel.hidden = sending || (inline && phase === 'write');
-      put(cancel, inline && !drafting ? 'Discard draft' : 'Cancel');
+      cancel.hidden = (sending && !plan) || (inline && phase === 'write');
+      put(cancel, sending ? 'Stop' : inline && !drafting ? 'Discard' : 'Cancel');
       put(what, reviewing ? about.trim() : '');
       more.hidden = drafting || reviewing;
       put(moreShort, inShort());
@@ -323,7 +336,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       put(statusText, note?.text ? ` ${note.text}` : '');
       show.hidden = !note?.terminal;
       put(hint, drafting ? 'Esc cancels' : sending || problem || offline ? '' : key);
-      hint.title = reviewing ? `${key} in the preview pastes it and presses Enter` : `${key} previews`;
+      hint.title = reviewing ? (plan ? `${key} presses these keys` : `${key} in the preview pastes it and presses Enter`) : `${key} previews`;
       grow();
     }
     // The answer to a click or a key, also when it is the same as before.
@@ -357,7 +370,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     // The daemon forgets the draft, and so does its ticket.
     function drop() {
       if (id !== null) send({ t: 'tab-control', action: 'cancel', id });
-      id = ticket = other = null;
+      id = ticket = other = plan = null;
     }
     function suspend(reason) {
       dictation?.abort();
@@ -370,8 +383,15 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         set(hasLine() ? 'stale' : 'write', { kind: 'warn', title, text: reason });
       } else render();
     }
-    // Ends the wait for a draft, if there is one.
+    // Ends the wait for a draft, if there is one, or the keys that go out.
     function stop() {
+      if (phase === 'sending' && plan) {
+        drop();
+        stoppedAt = now();
+        set('write', { kind: 'warn', title: 'Stopped', text: 'Some keys may have been pressed already. Preview again to go on from what it shows now.', keep: true });
+        request.input.focus();
+        return true;
+      }
       if (phase !== 'drafting') return false;
       drop();
       stoppedAt = now();
@@ -380,7 +400,8 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       return true;
     }
 
-    function ask_() {
+    function ask_(more_ = false) {
+      if (more_ !== true) looks = 0;
       if (phase === 'drafting' || phase === 'sending') return;
       if (speaking() || problem || offline) return answer();
       if (!request.input.value.trim()) return answer({ kind: 'warn', title: 'Nothing to preview', text: 'Write an instruction first.' });
@@ -396,21 +417,41 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       if (phase === 'drafting' || phase === 'sending') return;
       if (speaking() || offline || problem) return answer();
       if (phase !== 'review' || !ticket) return answer({ kind: 'warn', title: 'Nothing sent', text: 'Preview again before you send this line.' });
-      if (flaw()) return answer();
+      if (!plan && flaw()) return answer();
       if (now() - shownAt < guard) return answer({ kind: 'warn', title: 'Not sent yet', text: 'The draft had only just appeared. Read it, then press again.' });
       const [mine, once] = [id, ticket];
       ticket = null;
-      if (document.activeElement === submit) preview.input.focus();
+      if (document.activeElement === submit) (plan ? steps : preview.input).focus();
       set('sending');
-      send({ t: 'tab-control', action: 'send', id: mine, ticket: once, input: preview.input.value });
+      send(plan ? { t: 'tab-control', action: 'press', id: mine, ticket: once } : { t: 'tab-control', action: 'send', id: mine, ticket: once, input: preview.input.value });
     }
     function receive(msg) {
       if (id === null || id !== msg.id) return false;
       if (msg.t === 'tab-control-model') {
         if (phase !== 'drafting') return true;
-        choosing = '';
         asked = msg.model;
         render();
+      } else if (msg.ran) {
+        const { title, again, keys, program } = plan;
+        const pressed = `Pressed ${keys.join(', ')} in ${program}`;
+        const what_ = title.startsWith('Press ') ? '' : ` ${title}.`;
+        const had = root.contains(document.activeElement);
+        id = plan = null;
+        // It led to where the rest can be seen. That is looked at right away,
+        // and has to be approved, too.
+        if (msg.again && again && ++looks < MOST_LOOKS) {
+          set('write');
+          ask_(true);
+          return true;
+        }
+        const now_ = msg.now ? ` The terminal says: ${msg.now}` : '';
+        if (msg.outcome === 'same') set('write', { kind: 'warn', title: `${pressed}, but no change was seen`, text: `${what_.trim()}${now_} Preview again, or say it in another way.` });
+        else {
+          request.input.value = '';
+          set('write', { kind: 'ok', title: pressed, text: `${what_} ${msg.closed ? 'The list closed.' : 'The screen changed.'}${now_}`.trim() });
+          onDone?.(`${pressed}.${what_} ${msg.closed ? 'The list closed.' : 'The screen changed.'}`);
+        }
+        if (inline && had) request.input.focus();
       } else if (msg.sent) {
         id = original = null;
         request.input.value = preview.input.value = '';
@@ -423,12 +464,31 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         const got = PASTED[msg.pasted] ? msg.pasted : 'unknown';
         id = ticket = null;
         // The cursor can be below the list, which is then no more than "no prompt".
-        const list = CHOICES[msg.code] ?? (choosing && msg.code === 'prompt' ? CHOICES[choice] : null);
-        if (list) choosing = `${sending ? 'Nothing sent' : 'Preview blocked'}. ${list}`;
-        const terminal = Boolean(list) || ['prompt', 'busy'].includes(msg.code);
-        set(hasLine() ? 'stale' : 'write', list && (!sending || got === 'no') ? null : sending
+        const terminal = ['prompt', 'busy'].includes(msg.code);
+        const keys = plan;
+        plan = null;
+        set(hasLine() ? 'stale' : 'write', keys && sending
+          ? { kind: 'error', title: PRESSED[msg.pressed] ?? PRESSED.unknown, text: `${msg.error}${/again/i.test(msg.error) ? '' : ' Preview again to go on from what it shows now.'}`, keep: msg.pressed !== 'no' }
+          : msg.code === 'ask' ? { kind: 'info', title: 'Say a bit more', text: msg.error }
+          : sending
           ? { kind: 'error', title: PASTED[got], text: msg.error, terminal: terminal || got !== 'no', keep: got !== 'no' }
           : { kind: msg.asked ? 'error' : 'warn', title: msg.asked ? 'Preview failed. Nothing sent to terminal' : 'Preview blocked', text: msg.error, terminal });
+        if (msg.code === 'ask') request.input.focus();
+      } else if (msg.plan) {
+        ({ ticket } = msg);
+        plan = { ...msg.plan, program: msg.program };
+        original = null; // there is nowhere to type a line
+        preview.input.value = '';
+        put(stepsTitle, plan.title);
+        put(stepsAbout, [plan.question && `Asked: ${plan.question}`, plan.about, msg.model && `planned by ${msg.model}`].filter(Boolean).join(' · '));
+        stepsKeys.textContent = '';
+        stepsKeys.append(...plan.keys.map((k) => el('kbd', '', k)));
+        steps.setAttribute('aria-label', `${plan.title}. ${stepsAbout.textContent}. Keys: ${plan.keys.join(', then ')}`);
+        shownAt = now();
+        const here = !inline || root.contains(document.activeElement) || document.activeElement === document.body;
+        set('review', { kind: 'info', title: 'Ready to press', text: 'Nothing is pressed yet.' });
+        if (here) steps.focus();
+        grow();
       } else {
         // An edited line is the user's: a newer draft for the same program does
         // not take its place. For another program it would be the wrong one.
@@ -443,7 +503,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
           preview.name.textContent = `${msg.agent ? 'Message to' : 'Command for'} ${msg.program} · ${line.from}`;
         };
         ticket = msg.ticket;
-        choosing = '';
         original = msg.input;
         to = recipient;
         if (mine && same) use(mine, drafted);
@@ -493,13 +552,14 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         e.preventDefault();
         if (e.repeat) return;
         if (phase === 'sending' || (phase === 'drafting' && act === 'line')) return;
-        if (act === 'preview') ask_();
+        if (act === 'preview' && phase === 'review' && plan) send_(KEY_GUARD_MS);
+        else if (act === 'preview') ask_();
         else if (act === 'send') send_(KEY_GUARD_MS);
         else answer({ kind: 'warn', title: 'Nothing sent', text: phase === 'review' ? `Press ${key} to paste the line and press Enter.` : 'Preview again before you send this line.' });
       });
     }
     root.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || e.isComposing || (phase !== 'drafting' && !e.repeat)) return;
+      if (e.key !== 'Escape' || e.isComposing || (phase !== 'drafting' && !(phase === 'sending' && plan) && !e.repeat)) return;
       e.preventDefault(); // it does not close the dialog, too
       stop();
     });
@@ -510,11 +570,17 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     });
     // Keys are for the form alone, not for the page or the terminal by it.
     for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) root.addEventListener(type, (e) => e.stopPropagation());
-    generate.addEventListener('click', ask_);
+    steps.addEventListener('keydown', (e) => {
+      if (shortcut(e, { field: 'preview', mac }) === 'send') {
+        e.preventDefault();
+        if (!e.repeat && phase === 'review') send_(KEY_GUARD_MS);
+      } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && phase === 'review') request.input.focus(); // the letter goes there
+    });
+    generate.addEventListener('click', () => ask_());
     submit.addEventListener('click', () => send_(CLICK_GUARD_MS));
     cancel.addEventListener('click', () => {
       // The second click of a double click is not for what the button is now.
-      if (phase === 'sending' || stop() || now() - stoppedAt < CLICK_GUARD_MS) return;
+      if (stop() || phase === 'sending' || now() - stoppedAt < CLICK_GUARD_MS) return;
       if (!inline) {
         discard();
         return onDone?.('');
@@ -605,15 +671,14 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         if (problem) suspend(tab.active ? problem : LEFT);
         if (!problem && choiceNow() !== choice) {
           choice = choiceNow();
-          choosing = CHOICES[choice] ?? '';
-          // It opened since the terminal was looked at for this draft.
-          if (choice && (phase === 'drafting' || phase === 'review')) return suspend('A list to choose from opened in the terminal.');
+          // It opened, or closed, since the terminal was looked at for this.
+          if ((phase === 'review' && Boolean(choice) !== Boolean(plan)) || (phase === 'drafting' && choice && asked)) return suspend(choice ? 'A list opened in the terminal. Preview again.' : 'The list in the terminal closed. Preview again.');
           render();
         } else if (!problem) render();
       },
       focus() {
         if (root.contains(document.activeElement)) return;
-        (phase === 'review' ? preview : request).input.focus({ preventScroll: true });
+        (phase === 'review' && plan ? steps : (phase === 'review' ? preview : request).input).focus({ preventScroll: true });
         grow();
       },
       dispose() {

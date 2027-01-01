@@ -260,4 +260,9 @@ export function pickerRows(rows) {
   }
   return mine;
 }
-export const pickerText = (agent) => `${agent} is waiting for you to choose a session to resume.`;
+export function withoutPickers(rows) {
+  const mine = pickerRows(rows);
+  return mine.size ? rows.filter((_, i) => !mine.has(i)) : rows;
+}
+// `here`: in a tab where dtmux can press the keys, see key-run.js.
+export const pickerText = (agent, here = true) => `${agent} is waiting for you to choose a session to resume.${here ? ' You can say which in an instruction, such as “open the latest”.' : ''}`;

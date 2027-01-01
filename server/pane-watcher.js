@@ -351,7 +351,7 @@ function observe(tab, frame) {
   // A list of sessions is the titles of other work. It says only that one is to
   // be chosen, and a list that was closed says nothing.
   if (agent && !tab.pane.dead && isSessionPicker(frame.text.split('\n').slice(frame.above ?? 0), agent))
-    return { command, text: '', rules: { state: 'waiting', summary: pickerText(agent) }, certain: true, quoted: true, picker: true, version: tab.version, needsModel: false, report: { agent } };
+    return { command, text: '', rules: { state: 'waiting', summary: pickerText(agent, !tab.pane.remote) }, certain: true, quoted: true, picker: true, version: tab.version, needsModel: false, report: { agent } };
   if (agent) frame = withoutLists(frame);
   if (SHELL.test(command) && !tab.pane.dead && !tab.running && tab.sample && (tab.sample.rules.state === 'idle' || !SHELL.test(tab.sample.command)))
     frame = { ...frame, text: withoutTyped(frame.text, tab.prompt) };
@@ -617,6 +617,13 @@ async function reportOf(sample, options) {
   const { now, picked } = await chooseEvidence({ units: sample.units, state: sample.rules.state }, options);
   const said = !sample.quoted && now && sample.rules.state === 'working' && !PROGRESS.test(sample.rules.summary) && !now.endsWith('?') ? concise(now) : sample.rules.summary;
   return { state: sample.rules.state, summary: said, report: { ...sample.meta, ...compose(picked, said) } };
+}
+
+// One look at a terminal, by the rules alone -> { state, said }. `said`: its
+// sentences.
+export function glance(command, rows) {
+  const sample = observe({ pane: { command, dead: false }, version: 0 }, { command, text: rows.join('\n') });
+  return { state: sample.rules.state, said: [sample.before, sample.rules.summary].filter(Boolean) };
 }
 
 async function recoverMarkers(tab) {

@@ -29,7 +29,9 @@
 //   tracking { w, status }                a tracked tab's state, summary and history
 //                                         (trackStatus in tracker.js)
 //   tab-control { id, ticket, program, agent, input, model } or { id, sent }
-//                                         or { id, error, code?, asked? | pasted? }
+//                                         or { id, ticket, program, agent, model, plan } for keys, then
+//                                            { id, ran, outcome, closed, again, now, list }
+//                                         or { id, error, code?, asked? | pasted? | pressed? }
 //   tab-control-model { id, model }       the terminal is fine, and the model is asked
 //   taken  {}                             a newer page took this session; this
 //                                         socket closes (code 4001) right after
@@ -45,7 +47,7 @@
 //   select-window { w, trace?: { id, verbose } }, select-pane { p }, new-window, open { url }
 //   alert-seen { w }       the tab's glow was seen: clear it
 //   new-tracked            a new tracked local tab: recorded from its first byte (tracker.js)
-//   tab-control            preview { id, w, uid, instruction }, send { id, ticket, input }, cancel { id }
+//   tab-control            preview { id, w, uid, instruction }, send { id, ticket, input }, press { id, ticket }, cancel { id }
 //   new-watch { target }  watch an existing tmux session over SSH
 //   new-remote { name, tracked? }  a new tab on a new VM of that remote (see remotes.js),
 //                          tracked where that is possible (canTrack in remote-config.js)

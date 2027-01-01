@@ -520,55 +520,109 @@ test('how sending went is said as far as it is known', () => {
   assert.equal(f.status(), 'Preview failed. Nothing sent to terminal. The model took too long.');
 });
 
-test('a list in the terminal is told of before Preview, or else after it, with the way there', () => {
+test('a list in the terminal is chosen from by instruction: a plan, one approval, and what came of it', () => {
   const s = setup();
   const f = s.inline();
-  const primary = () => f.root.all((e) => e.tag === 'button' && e.classList.contains('primary') && shown(e)).map((e) => e.textContent);
   const status = (choice) => {
     s.statuses.one = { choice };
     s.control.refresh(s.state().windows[0], s.state());
   };
-  f.type(f.request, 'resume the last one');
-  // Not known yet: the daemon says so, and no model was asked.
-  f.enter(f.request);
-  s.control.onMessage({ id: 1, error: 'This tab waits for a choice from a list.', code: 'session', asked: false });
-  assert.equal(f.status(), 'Preview blocked. Choose a session in the terminal. Your instruction stays here.');
-  assert.deepEqual(primary(), ['Show terminal']);
-  f.button('Show terminal').fire('click');
-  assert.deepEqual([s.terminals, f.request.value], [['one'], 'resume the last one']);
+  const PLAN = { ticket: 'K1', program: 'Claude Code', agent: true, model: null, plan: { title: 'Open “Sunrise notebook”', about: '2 minutes ago · row 1 of 4', question: '', keys: ['↑', 'Enter'], again: false } };
+  const kbd = () => f.root.all((e) => e.tag === 'kbd' && shown(e)).map((e) => e.textContent);
+  const steps = () => f.root.all((e) => e.classList.contains('steps'))[0];
   status('session');
-  status(null);
-  assert.deepEqual([f.status(), primary()], ['', ['Preview']]);
-  status('item');
-  assert.match(f.status(), /^Choose an item in the terminal\./);
-  assert.equal(s.of('preview').length, 1, 'nothing was asked');
-  f.button('Check again').fire('click');
-  s.control.onMessage({ id: 2, error: 'Not at an empty prompt.', code: 'prompt', asked: false });
-  assert.match(f.status(), /^Preview blocked\. Choose an item in the terminal\./);
-  // The status can be behind: one can look again, and go on.
-  f.button('Check again').fire('click');
-  s.control.onMessage({ id: 3, ...DRAFT });
-  status('item');
-  assert.ok(f.button('Paste + Enter'));
-  status(null);
-  status('item');
-  assert.equal(f.button('Paste + Enter'), undefined, 'it opened since');
-  assert.equal(s.of('cancel').at(-1).id, 3);
-  // Being told to wait is no list.
-  s.statuses.one = { state: 'waiting' };
-  s.control.refresh(s.state().windows[0], s.state());
-  assert.equal(f.button('Check again'), undefined);
-  // The dialog closes, and has the text again.
-  const d = setup();
-  d.statuses.one = { choice: 'session' };
-  d.control.ask(d.state().windows[0], d.state());
-  const g = d.parts(document.body.children.at(-1));
-  g.type(g.request, 'keep me');
-  g.button('Show terminal').fire('click');
-  assert.deepEqual([d.control.isOpen(), d.terminals], [false, ['one']]);
-  d.control.ask(d.state().windows[0], d.state());
-  assert.equal(d.parts(document.body.children.at(-1)).request.value, 'keep me');
-  d.control.close();
+  assert.match(f.status(), /^A list of sessions is open\. Say which one to open/);
+  assert.equal(f.button('Show terminal'), undefined);
+  f.type(f.request, 'choose the latest terminal');
+  assert.equal(f.button('Preview').disabled, false);
+  f.enter(f.request);
+  s.control.onMessage({ id: 1, ...PLAN });
+  assert.deepEqual([kbd(), document.activeElement, f.preview.parent.hidden], [['↑', 'Enter'], steps(), true]);
+  assert.match(steps().textContent, /Open “Sunrise notebook”/);
+  // The guards of a line are those of keys.
+  f.enter(steps());
+  assert.match(f.status(), /^Not sent yet/);
+  s.pass(300);
+  f.button('Send keys').fire('click');
+  f.enter(steps(), { repeat: true });
+  f.enter(steps(), { isComposing: true });
+  steps().fire('keydown', { key: 'Enter' });
+  assert.equal(s.of('press').length, 0);
+  f.enter(steps());
+  f.enter(steps());
+  assert.deepEqual(s.of('press'), [{ t: 'tab-control', action: 'press', id: 1, ticket: 'K1' }]);
+  assert.ok(f.button('Pressing…').disabled);
+  s.control.onMessage({ id: 1, ran: true, outcome: 'changed', closed: true, again: false, now: 'Claude Code is ready.', list: null });
+  assert.equal(f.status(), 'Pressed ↑, Enter in Claude Code. Open “Sunrise notebook”. The list closed. The terminal says: Claude Code is ready.');
+  assert.equal(f.request.value, '');
+  // From the instruction, too, where a new line of it does not go in between.
+  f.type(f.request, 'the second');
+  f.enter(f.request);
+  s.control.onMessage({ id: 2, ...PLAN });
+  s.pass(1000);
+  f.enter(f.request);
+  assert.equal(s.of('press').length, 2);
+  s.control.onMessage({ id: 2, ran: true, outcome: 'same', closed: false, again: false, now: '' });
+  assert.match(f.status(), /^Pressed ↑, Enter in Claude Code, but no change was seen\./);
+  assert.equal(f.request.value, 'the second');
+  for (const [pressed, said] of [['no', /^Nothing pressed\. Why\./], ['yes', /^Stopped part-way\. Why\. Preview again/], ['unknown', /^Not known how far it got\. Why\./]]) {
+    f.enter(f.request);
+    const { id } = s.of('preview').at(-1);
+    s.control.onMessage({ id, ...PLAN });
+    s.pass(1000);
+    f.enter(steps());
+    s.control.onMessage({ id, error: 'Why.', pressed });
+    assert.match(f.status(), said);
+    assert.equal(f.request.value, 'the second');
+  }
+  // Stopping, and a question back.
+  f.enter(f.request);
+  s.control.onMessage({ id: s.of('preview').at(-1).id, ...PLAN });
+  s.pass(1000);
+  f.enter(steps());
+  f.button('Stop').fire('click');
+  assert.match(f.status(), /^Stopped\. Some keys may/);
+  assert.equal(s.of('cancel').at(-1).id, s.of('press').at(-1).id);
+  f.enter(f.request);
+  s.control.onMessage({ id: s.of('preview').at(-1).id, error: 'Which one: “a”, “b”?', code: 'ask' });
+  assert.equal(f.status(), 'Say a bit more. Which one: “a”, “b”?');
+  assert.equal(document.activeElement, f.request);
+});
+
+test('a plan ends with the list, the tab or the text it was made for, and a long way is looked at again', () => {
+  const PLAN = { ticket: 'K1', program: 'Codex', agent: true, model: null, plan: { title: 'Go to row 1', about: '', question: '', keys: ['↑ × 3'], again: true } };
+  const start = () => {
+    const s = setup();
+    s.statuses.one = { choice: 'session' };
+    const f = s.inline();
+    f.type(f.request, 'the latest');
+    f.enter(f.request);
+    s.control.onMessage({ id: 1, ...PLAN });
+    s.pass(1000);
+    return { s, f };
+  };
+  for (const end of [
+    ({ s }) => { s.statuses.one = {}; s.control.refresh(s.state().windows[0], s.state()); },
+    ({ s }) => s.control.suspend(LEFT),
+    ({ f }) => f.type(f.request, 'the oldest'),
+    ({ f }) => f.button('Discard').fire('click'),
+  ]) {
+    const { s, f } = start();
+    end({ s, f });
+    assert.equal(f.button('Send keys'), undefined);
+    assert.equal(s.of('cancel').length, 1);
+    f.enter(f.root.all((e) => e.classList.contains('steps'))[0]);
+    assert.equal(s.of('press').length, 0);
+  }
+  const { s, f } = start();
+  for (let id = 1; id <= 3; id++) {
+    s.pass(1000);
+    f.enter(f.request);
+    assert.equal(s.of('press').length, id, 'each is approved');
+    s.control.onMessage({ id, ran: true, outcome: 'changed', closed: false, again: true, now: '' });
+    assert.equal(s.of('preview').length, Math.min(3, id + 1), 'and only looked at by itself');
+    if (id < 3) s.control.onMessage({ id: id + 1, ...PLAN });
+  }
 });
 
 test('a chosen size leaves room for both parts, at any size of the window', () => {

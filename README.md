@@ -574,7 +574,8 @@ A local model can draft a command or a message to a coding agent. This works in
 a tab on this computer with a single terminal, tracked or not. Tabs on a remote
 machine are not given instructions.
 
-1. Start at an empty shell or coding agent prompt.
+1. Start at an empty shell or coding agent prompt. For a list or a question see
+   [below](#lists-questions-and-keys).
 2. Click **Give instruction…** in the tab's summary, or right-click the active
    tab and choose **Ask a model…**. A [split view](#split-view) has the field at
    the top left.
@@ -603,11 +604,31 @@ Right above the buttons a colored box says how it went: what was sent, or that
 nothing was sent and why. If text was pasted but not submitted, or dtmux cannot
 tell, it says so.
 
-A coding agent that shows a list, such as Claude Code's sessions to resume, takes
-no instruction. The field says **Choose a session in the terminal** as soon as
-dtmux sees such a list in a tracked tab, or else when you click **Preview**. No
-model is asked then. Click **Show terminal** and choose. Your instruction stays
-in the field. **Check again** looks once more.
+### Lists, questions and keys
+
+In a tracked tab on this computer an instruction also works where there is no
+empty prompt, so you do not have to go to the terminal. With Claude Code's or
+Codex's list of sessions open, say "choose the latest", "open the second one" or a
+word of a title. In other lists and questions say "yes" or "the last option". You
+can name keys as well, such as "press down twice, then Enter" or "press Ctrl+C",
+in any program. "Just highlight it" and "don't press Enter yet" stop before Enter.
+
+1. **Preview** shows what is chosen and which keys that takes. Nothing is pressed
+   yet.
+2. **Send keys**, or Cmd+Enter, presses them. **Stop** ends it early.
+3. The box says which keys were pressed, what changed on the screen, and what the
+   terminal shows now. If nothing changed or dtmux cannot tell, it says that.
+
+dtmux presses one key at a time and checks on the screen that the highlight moved
+as it should. It presses Enter only while the item you approved is highlighted. If
+the list, the question above it, the program or the tab changed, it stops and says
+how far it got. If the item is out of view, dtmux goes there first and asks you
+again before it chooses. Nothing is typed into a field for a password, a key or a
+code.
+
+Plain requests are worked out on this computer. For the rest a model names an item
+or keys from a fixed set, and never a command. It can ask you a question instead.
+Titles of saved sessions are never sent to it, only how old they are.
 
 ### Dictation
 
@@ -792,6 +813,9 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/pane-watcher.js`   | recognizes a tracked tab's state and summarizes it   |
 | `server/watcher-ollama.js` | talks to the local Ollama and starts it on demand    |
 | `server/tab-control.js`    | drafts input and submits a reviewed line             |
+| `server/tab-menu.js`       | reads a list on the screen and what is highlighted   |
+| `server/key-plan.js`       | which keys an instruction means                      |
+| `server/key-run.js`        | presses approved keys and checks each one            |
 | `server/tab-input.js`      | checks a prompt, pastes one line and presses Enter   |
 | `server/kitty-tracker.js`  | remembers kitty keyboard flags per pane for reattach |
 | `server/pane-alerts.js`    | finds notifications, command ends and bells in pane output |
