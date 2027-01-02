@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir } from './paths.js';
 
 export const IMAGE = 'dtmux-gh-check:latest';
 const CONTAINERFILE = 'FROM alpine:3.24\nRUN apk add --no-cache github-cli\n';
@@ -115,9 +115,11 @@ export async function ensureImage({ build = true, rebuild = false } = {}) {
       set({ state: 'missing', error: null });
       return status;
     }
+    ensureStateDir();
     const dir = path.join(STATE_DIR, 'gh-check');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'Containerfile'), CONTAINERFILE);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    fs.writeFileSync(path.join(dir, 'Containerfile'), CONTAINERFILE, { mode: 0o600 });
     set({ state: 'building', log: [`building ${IMAGE} with ${chosen.label}…`], error: null, at: Date.now() });
     const log = [...status.log];
     const onLine = (l) => {

@@ -379,9 +379,10 @@ export function makeSandboxKind({ expandHome, knownHosts = path.join(STATE_DIR, 
         if (!isOut) throw problem(`The SSH tunnel did not open: ${said.split('\n').pop()}`);
         const address = await poll('Getting an address', 180, async () => (await vmOf(remote, host))?.address);
         // Known from the gateway, so the first ssh does not have to believe anything.
-        fs.mkdirSync(path.dirname(knownHosts), { recursive: true });
+        fs.mkdirSync(path.dirname(knownHosts), { recursive: true, mode: 0o700 });
         spawnSync('ssh-keygen', ['-R', address, '-f', knownHosts], { stdio: 'ignore' });
         fs.appendFileSync(knownHosts, `${address} ${hostKey}\n`, { mode: 0o600 });
+        fs.chmodSync(knownHosts, 0o600);
         const { signins, repos = [] } = choice;
         const again = async (what, fn) => {
           for (let tries = 1; ; tries++) {

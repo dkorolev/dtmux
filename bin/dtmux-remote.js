@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { loadConfig } from '../server/config.js';
-import { STATE_DIR } from '../server/paths.js';
+import { STATE_DIR, ensureStateDir, keepPrivate } from '../server/paths.js';
 import { kindOf, MUX_DIR, transient, deleteMachine, forgetMachine } from '../server/remote-kinds.js';
 import { recordMachine } from '../server/machine-ledger.js';
 import { TMUX_BIN } from '../server/tmux-control.js';
@@ -224,9 +224,12 @@ function tmux(cmd, ...args) {
 // the connection drops. `probe`: give up with 'unreachable' if the very
 // first try cannot connect, for the caller to ask the controller instead.
 async function connect(address, fresh, { probe = false } = {}) {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+  ensureStateDir();
   // VM addresses are reused: a new VM at an old address has a new host key.
-  if (fresh) spawnSync('ssh-keygen', ['-R', address, '-f', KNOWN_HOSTS], { stdio: 'ignore' });
+  if (fresh) {
+    spawnSync('ssh-keygen', ['-R', address, '-f', KNOWN_HOSTS], { stdio: 'ignore' });
+    keepPrivate(KNOWN_HOSTS);
+  }
   const user = kind.user(remote, host);
   const base = sshArgs(remote, host, address);
   // An account deleted when idle stays alive while its tab is connected.

@@ -11,7 +11,7 @@
 // Written by several processes (helpers, the daemon), under a lock file.
 import fs from 'node:fs';
 import path from 'node:path';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir, keepPrivate } from './paths.js';
 
 export const LEDGER_FILE = path.join(STATE_DIR, 'machines.json');
 const LOCK = `${LEDGER_FILE}.lock`;
@@ -31,7 +31,7 @@ function read() {
 // Run `fn(list) -> new list` under the lock; waits up to ~3 s for it, and
 // takes over a lock left behind more than 10 s ago.
 function update(fn) {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+  ensureStateDir();
   const until = Date.now() + 3000;
   for (;;) {
     try {
@@ -49,8 +49,9 @@ function update(fn) {
   try {
     const next = fn(read());
     const tmp = `${LEDGER_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, machines: next }, null, 2) + '\n');
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, machines: next }, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, LEDGER_FILE);
+    keepPrivate(LEDGER_FILE);
   } finally {
     fs.rmSync(LOCK, { force: true });
   }

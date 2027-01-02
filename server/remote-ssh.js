@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir } from './paths.js';
 import { shellQuote } from './agent-resume.js';
 import { kindOf, mux, MUX_DIR } from './remote-kinds.js';
 
@@ -52,7 +52,7 @@ export function sshArgs(remote, host, address) {
 // into the command line) -> { code, out, err }. Never prompts.
 export function runOnMachine(remote, host, address, script, { stdin = '', timeoutMs = 60000 } = {}) {
   fs.mkdirSync(MUX_DIR, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+  ensureStateDir();
   const args = ['-o', 'BatchMode=yes', ...sshArgs(remote, host, address), `bash -c ${shellQuote(script)}`];
   return new Promise((resolve) => {
     const child = spawn('ssh', args, { stdio: ['pipe', 'pipe', 'pipe'] });

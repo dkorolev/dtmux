@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { shellQuote } from './agent-resume.js';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir } from './paths.js';
 import { sshArgs, KNOWN_HOSTS } from './remote-ssh.js';
 import { MUX_DIR } from './remote-kinds.js';
 
@@ -51,7 +51,7 @@ export function uploadPaste(remote, host, address, localPath) {
   const name = path.basename(localPath);
   if (!PASTE_NAME.test(name)) return Promise.reject(new Error('bad paste name'));
   fs.mkdirSync(MUX_DIR, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(path.dirname(KNOWN_HOSTS), { recursive: true });
+  ensureStateDir();
   const script = `d="$HOME/.dtmux/pastes"; mkdir -p "$d" && cat > "$d/${name}" && printf %s "$d/${name}"`;
   const args = ['-o', 'BatchMode=yes', ...sshArgs(remote, host, address), `bash -c ${shellQuote(script)}`];
   return new Promise((resolve, reject) => {

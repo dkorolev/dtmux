@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
-import { STATE_DIR, LOG_FILE } from './paths.js';
+import { STATE_DIR, LOG_FILE, ensureStateDir, keepPrivate } from './paths.js';
 import { journal } from './debug-journal.js';
 
 export const USE_BINARY = path.join(STATE_DIR, 'use-binary');
@@ -28,8 +28,9 @@ export function maybeHandoffToBinary() {
   } catch {
     return false;
   }
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const out = fs.openSync(LOG_FILE, 'a');
+  ensureStateDir();
+  const out = fs.openSync(LOG_FILE, 'a', 0o600);
+  keepPrivate(LOG_FILE);
   const child = spawn(target, ['--daemon', ...process.argv.slice(2)], {
     cwd: process.cwd(),
     detached: true,

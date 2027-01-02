@@ -184,8 +184,10 @@ function installBinary(bin, entitlements) {
   }
 
   const state = path.join(os.homedir(), '.dtmux');
-  fs.mkdirSync(state, { recursive: true });
-  fs.writeFileSync(path.join(state, 'use-binary'), `${dest}\n`);
+  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  fs.writeFileSync(path.join(state, 'use-binary'), `${dest}\n`, { mode: 0o600 });
+  fs.chmodSync(path.join(state, 'use-binary'), 0o600);
 
   const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.dima.dtmux.plist');
   if (fs.existsSync(plist)) {
