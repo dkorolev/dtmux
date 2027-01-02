@@ -251,14 +251,17 @@ async function writeAllowCode({ signedInOk = false } = {}) {
   if (!code) die('that is not a dtmux code');
   ensureStateDir();
   writeCodeFile(codeFile(), code);
-  console.log('The page should connect.');
+  // Say only what is known. Nothing here asks the daemon, and a dtmux with a
+  // state folder of its own reads another file.
+  if (recordedDaemon()) console.log('The page should connect.');
+  else console.log(`The code is written in ${STATE_DIR}, but no running dtmux is recorded there. The page connects only if its dtmux uses that folder.`);
 }
 
-// Start the daemon if needed, then write the code. Opens nothing. A daemon
-// that runs is not started again, so signing in never depends on the config
-// file being valid at that moment.
+// Write the code, and nothing else: no page is opened and no daemon is
+// started or looked for. The code is a file that the daemon reads when the
+// page claims it, so signing in depends neither on the config file nor on
+// the pid file.
 async function allowPage() {
-  if (!recordedDaemon()) await start();
   await writeAllowCode();
 }
 

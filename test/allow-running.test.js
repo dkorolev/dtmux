@@ -60,6 +60,15 @@ test('dtmux allow writes the code for a running daemon although the config file 
   const written = JSON.parse(fs.readFileSync(path.join(state, 'page-code'), 'utf8'));
   assert.equal(written.code, '0123456789ABCDEF');
 
+  // The pid file is gone, as after a second dtmux that shared the folder: the
+  // running daemon is still there, and allow must not try to start one.
+  fs.unlinkSync(path.join(state, 'page-code'));
+  fs.unlinkSync(path.join(state, 'dtmux.pid'));
+  const again = spawnSync(process.execPath, ['bin/dtmux.js', 'allow'], { cwd: repo, env, encoding: 'utf8', input: 'ZZZZ-YYYY-XXXX-WWWW\n' });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /no running dtmux is recorded there/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'page-code'), 'utf8')).code, 'ZZZZYYYYXXXXWWWW');
+
   child.kill('SIGTERM');
   await once(child, 'exit');
 });
