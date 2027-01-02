@@ -6,7 +6,7 @@ import { crockfordEncode, formatCode } from './page-code.js';
 export const AUTH_CODE = 4003; // keep in sync with server/app.js
 const KEY = 'dtmux.pageSecret';
 const CODE_TTL_MS = 120_000;
-const ASK = 'Run dtmux allow in a terminal and type this code.';
+const ASK = 'Run dtmux allow in a terminal on the computer hosting this service and type this code, as drawn.';
 const LAPSED = 'A code typed meanwhile may have lapsed. Run dtmux allow again and type this code.';
 const RESTART = 'Restart dtmux. This page keeps checking.';
 
@@ -46,18 +46,107 @@ export function clearPageSecret() {
   } catch {}
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// The sign-in screen: the code with a button that copies it, a drawing of
+// the terminal the code is typed into, one line of what to do, and how to
+// get dtmux. It is built once for a code. Later calls change only the line,
+// so an open install note stays open and nothing moves.
+let screen = null;
+let toolbarWas = null;
 function showCodeScreen(code, line) {
   const main = document.getElementById('terminal');
+  if (screen && screen.code === code && screen.box.parentElement === main) {
+    // The same words again are not written again, so a screen reader hears a change once.
+    if (screen.line.textContent !== line) screen.line.textContent = line;
+    return;
+  }
+  // The toolbar has nothing to connect to yet.
+  const state = document.getElementById('status');
+  if (state && !toolbarWas) {
+    toolbarWas = { text: state.textContent, title: state.title };
+    state.textContent = 'not signed in';
+    state.title = 'not signed in';
+  }
   main.replaceChildren();
-  const box = document.createElement('div');
-  box.className = 'page-signin';
-  const shown = document.createElement('p');
-  shown.className = 'page-signin-code';
-  shown.textContent = code;
-  const text = document.createElement('p');
-  text.textContent = line;
-  box.append(shown, text);
+  const box = el('div', 'page-signin');
+  const lineEl = el('span', 'page-signin-line', line);
+  lineEl.setAttribute('role', 'status');
+  if (!code) {
+    box.append(lineEl);
+    main.append(box);
+    screen = { code, box, line: lineEl };
+    return;
+  }
+
+  const row = el('div', 'page-signin-row');
+  const copy = el('button', 'page-signin-copy');
+  copy.type = 'button';
+  copy.title = 'Copy the code';
+  copy.setAttribute('aria-label', 'Copy the code');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      return;
+    }
+    copy.classList.add('done');
+    said.textContent = 'Copied';
+    const timer = setTimeout(() => {
+      copy.classList.toggle('done', false);
+      said.textContent = '';
+    }, 1200);
+    timer.unref?.();
+  });
+  // Seen by nobody, read out by a screen reader when the copy worked.
+  const said = el('span', 'page-signin-said');
+  said.setAttribute('role', 'status');
+  row.append(el('span', 'page-signin-code', code), copy, said);
+
+  // A drawing, not a terminal: it takes no input and no focus.
+  const drawn = el('div', 'page-signin-term');
+  drawn.setAttribute('aria-hidden', 'true');
+  const bar = el('div', 'page-signin-term-bar');
+  bar.append(el('i'), el('i'), el('i'));
+  const lines = el('pre');
+  lines.append(el('u', '', '$'), el('span', '', ' '), el('b', '', 'dtmux allow'), el('span', '', '\nType the code the page shows: '), el('b', '', code), el('span', 'page-signin-caret'));
+  drawn.append(bar, lines);
+
+  const status = el('p', 'page-signin-status');
+  const waiting = el('span', 'page-signin-wait');
+  waiting.append(el('i'), el('span', '', 'Waiting'));
+  status.append(lineEl, waiting);
+
+  // The note opens into room that is always kept for it.
+  const install = el('div', 'page-signin-install');
+  const ask = el('button', 'page-signin-ask');
+  ask.type = 'button';
+  ask.setAttribute('aria-expanded', 'false');
+  ask.setAttribute('aria-controls', 'page-signin-note');
+  const tri = el('span', 'page-signin-tri', '▸');
+  tri.setAttribute('aria-hidden', 'true');
+  ask.append(tri, el('span', '', ' No '), el('code', '', 'dtmux'), el('span', '', ' command?'));
+  const note = el('div', 'page-signin-note');
+  note.id = 'page-signin-note';
+  note.append(
+    el('p', '', 'You most likely have it, since this page is served by it. dtmux is open source:'),
+    el('pre', '', 'git clone https://github.com/dkorolev/dtmux\ncd dtmux && npm install && npm link\ndtmux'),
+  );
+  ask.addEventListener('click', () => {
+    const open = !note.classList.contains('open');
+    note.classList.toggle('open', open);
+    ask.setAttribute('aria-expanded', String(open));
+  });
+  install.append(ask, note);
+
+  box.append(el('h1', '', 'Sign this browser in'), row, drawn, status, install);
   main.append(box);
+  screen = { code, box, line: lineEl };
 }
 
 async function makeChallenge() {
@@ -129,6 +218,10 @@ function startChallenge(ready) {
     if (launched || !stopped) return;
     if (document.visibilityState === 'hidden') return;
     launched = true;
+    screen = null;
+    const state = document.getElementById('status');
+    if (state && toolbarWas) Object.assign(state, { textContent: toolbarWas.text, title: toolbarWas.title });
+    toolbarWas = null;
     document.getElementById('terminal')?.replaceChildren();
     ready();
   };
@@ -175,7 +268,7 @@ function startChallenge(ready) {
   window.addEventListener('storage', onStorage);
   document.addEventListener('visibilitychange', onVisible);
 
-  const askLine = kept ? ASK : 'This browser is not keeping the sign-in, so it asks again after a reload. Run dtmux allow in a terminal and type this code.';
+  const askLine = kept ? ASK : 'This browser is not keeping the sign-in, so it asks again after a reload. Run dtmux allow in a terminal on the computer hosting this service and type this code, as drawn.';
 
   makeChallenge().then(async ({ s, code: shown }) => {
     if (stopped) return;
