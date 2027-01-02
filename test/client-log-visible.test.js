@@ -25,4 +25,11 @@ test('clientLogLine keeps trouble, drops routine page events, and cannot break t
   const long = clientLogLine('main', { kind: 'unhandled-rejection', message: 'x'.repeat(250) });
   assert.equal(long, `client-log main unhandled-rejection: ${'x'.repeat(200)}`);
   assert.equal(long.includes('\n'), false);
+  assert.equal(
+    clientLogLine('main', { kind: 'tabs-dropped', details: { prevLiveCount: 3, nextLiveCount: 1, paneCount: 1 } }),
+    'client-log main tabs-dropped: {"prevLiveCount":3,"nextLiveCount":1,"paneCount":1}',
+  );
+  const wide = clientLogLine('main', { kind: 'tabs-dropped', details: { note: 'y'.repeat(250) } });
+  assert.equal(wide.length, 'client-log main tabs-dropped: '.length + 200);
+  assert.equal(wide.includes('\n'), false);
 });
