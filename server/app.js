@@ -2,6 +2,7 @@
 // connection either to a tmux session in control mode (the default) or to a
 // plain shell in a PTY (?mode=shell).
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
 import { attachTmuxSession } from './tmux-session.js';
@@ -12,6 +13,7 @@ import { startCommand } from './locate.js';
 import { VENDOR, readRepoFile, repoFileExists, pageFingerprint, bakedCommit, gitCommit } from './assets.js';
 import { journal, errorInfo } from './debug-journal.js';
 import { answerClaim, loadOrCreateSecret, sameSecret } from './page-auth.js';
+import { watchCert } from './tls-cert.js';
 
 // The command the page shows for starting the daemon again once it is gone.
 const START_CMD = startCommand();
@@ -45,6 +47,20 @@ export function isLocalRequest(req, { requireOrigin = false } = {}) {
   } catch {
     return false;
   }
+}
+
+// The HTTPS name is accepted only on the TLS port, and only as that name with
+// that port. Plain HTTP keeps the loopback names and never serves the name.
+export function isHttpsRequest(req, { host, port, requireOrigin = false } = {}) {
+  if (!isLoopback(req.socket?.remoteAddress)) return false;
+  // A browser leaves the port out of both headers when it is 443.
+  const names = port === 443 ? [host, `${host}:443`] : [`${host}:${port}`];
+  const got = req.headers?.host;
+  if (typeof got !== 'string' || !names.includes(got.toLowerCase())) return false;
+  const origin = req.headers?.origin;
+  if (origin === undefined) return !requireOrigin;
+  if (typeof origin !== 'string' || !origin.toLowerCase().startsWith('https://')) return false;
+  return names.includes(origin.toLowerCase().slice('https://'.length));
 }
 
 // First seven hex digits of HEAD, plus "-dirty" when the worktree has
@@ -86,18 +102,30 @@ function resolveStatic(pathname) {
 // Resolves with the listening server once it is bound to `port`.
 // `onStop` runs when a page asks the daemon to stop, `onRestart` when it asks
 // for a full restart, `onSoftRestart` for a soft one (tmux keeps running).
-export function startServer({ port, onStop = () => {}, onRestart = () => {}, onSoftRestart = () => {} }) {
+//
+// `https` is { host, port, cert, key } or null. With it the same page is also
+// served over TLS on that second port, for that name alone. The plain port
+// does not change in any way, and HTTPS trouble never fails this promise.
+export function startServer({ port, https: httpsConf = null, log = console.log, retryMs = 5000, onStop = () => {}, onRestart = () => {}, onSoftRestart = () => {} }) {
   const secret = loadOrCreateSecret();
-  const server = http.createServer((req, res) => {
+  const secured = { cert: null, listening: false, problem: null };
+  const isLocal = (req, opts) => (req.socket?.encrypted ? isHttpsRequest(req, { host: httpsConf.host, port: httpsConf.port, ...opts }) : isLocalRequest(req, opts));
+  // What the health check and the command line hear about the HTTPS page.
+  const httpsHealth = () => {
+    const cert = secured.cert;
+    const problem = secured.problem || cert?.state.problem || (cert?.state.pair ? null : 'no certificate in use');
+    return { host: httpsConf.host, port: httpsConf.port, serving: secured.listening && Boolean(cert?.usable()), problem, warning: cert?.warning() ?? null };
+  };
+  const onRequest = (req, res) => {
     // The page is a terminal. Another site must not put it in a frame.
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
-    if (!isLocalRequest(req)) {
+    if (!isLocal(req)) {
       res.writeHead(403).end('forbidden');
       return;
     }
     const hostName = String(req.headers.host).replace(/:\d{1,5}$/, '').toLowerCase();
-    if ((req.method === 'GET' || req.method === 'HEAD') && hostName !== '127.0.0.1') {
+    if (!req.socket.encrypted && (req.method === 'GET' || req.method === 'HEAD') && hostName !== '127.0.0.1') {
       const asked = String(req.headers.host).match(/:(\d{1,5})$/);
       const samePort = asked ? asked[1] : String(server.address()?.port || port);
       const url = new URL(req.url, `http://${req.headers.host}`);
@@ -108,7 +136,7 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     const url = new URL(req.url, `http://${req.headers.host}`);
     const { pathname } = url;
     if (pathname === '/dtmux/claim') {
-      if (req.method !== 'POST' || !isLocalRequest(req, { requireOrigin: true })) {
+      if (req.method !== 'POST' || !isLocal(req, { requireOrigin: true })) {
         res.writeHead(403).end('forbidden');
         return;
       }
@@ -133,6 +161,7 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     if (pathname === HEALTH_PATH) {
       // The CLI uses this to tell a running dtmux from anything else on the port.
       const body = { app: 'dtmux', pid: process.pid, port, tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION };
+      if (httpsConf) body.https = httpsHealth();
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(body));
       return;
@@ -162,20 +191,22 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     // browser kept from before this process knew the commit.
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
     res.end(data);
-  });
-  server.on('connection', (socket) => {
+  };
+  const server = http.createServer(onRequest);
+  const loopbackOnly = (socket) => {
     if (!isLoopback(socket.remoteAddress)) socket.destroy();
-  });
+  };
+  server.on('connection', loopbackOnly);
 
   // A pasted image of 12 MiB is about 16 MiB as base64. 32 MiB leaves room
   // for that message.
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 32 * 1024 * 1024 });
   const owners = new Map(); // session -> the page's socket that has it
   const waiting = [];
-  wss.on('connection', (ws, req) => {
+  const onSocket = (ws, req) => {
     // Local, same-origin only: refuse non-loopback sockets, DNS-rebound Host
     // headers, missing/null Origins, and handshakes coming from other sites.
-    if (!isLocalRequest(req, { requireOrigin: true })) {
+    if (!isLocal(req, { requireOrigin: true })) {
       journal('ws.rejected', { reason: 'bad-origin', host: req.headers?.host ?? null, origin: req.headers?.origin ?? null });
       ws.close(1008, 'bad origin');
       return;
@@ -227,7 +258,8 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
       } catch {}
       attachPage(ws, req);
     });
-  });
+  };
+  wss.on('connection', onSocket);
 
   function tellOldPage(ws, req) {
     const asked = new URL(req.url, `http://${req.headers.host}`).searchParams.get('session') || DEFAULT_SESSION;
@@ -276,6 +308,110 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     attachTmuxSession(ws, { session, cols, rows, commit: readCommit(), build: readBuild(), onStop, onRestart, onSoftRestart });
   }
 
+  // The HTTPS page: a second server on its own port, with the same requests
+  // and the same sockets behind it. It comes up after the plain one, tries
+  // again while its port is taken, and goes down with the plain one.
+  let secure = null;
+  let wssSecure = null;
+  let retry = null;
+  let stopped = false;
+  const tlsSockets = new Set();
+  let said = null;
+  const sayOnce = (line) => {
+    if (line !== said) log(line);
+    said = line;
+  };
+  function startSecure() {
+    secure = https.createServer({ handshakeTimeout: 10_000 }, onRequest);
+    // Every connection is kept track of from its first moment: one that has
+    // not finished its TLS handshake is unknown to the HTTP server and
+    // would hold the port open after a close.
+    secure.on('connection', (socket) => {
+      loopbackOnly(socket);
+      tlsSockets.add(socket);
+      socket.once('close', () => tlsSockets.delete(socket));
+    });
+    secure.on('listening', () => {
+      if (stopped) {
+        secure.close();
+        return;
+      }
+      secured.listening = true;
+      secured.problem = null;
+      sayOnce('HTTPS: listening');
+    });
+    secure.on('error', (err) => {
+      if (secured.listening || stopped) return;
+      secured.problem = err.code === 'EADDRINUSE' ? 'the HTTPS port is taken' : 'the HTTPS port cannot be opened';
+      sayOnce(`HTTPS: ${secured.problem}`);
+      retry = setTimeout(listen, retryMs);
+      retry.unref();
+    });
+    wssSecure = new WebSocketServer({ server: secure, path: '/ws', maxPayload: 32 * 1024 * 1024 });
+    wssSecure.on('connection', onSocket);
+    wssSecure.on('error', () => {});
+    secured.cert = watchCert({
+      cert: httpsConf.cert,
+      key: httpsConf.key,
+      host: httpsConf.host,
+      install: (pair) => secure.setSecureContext({ cert: pair.cert, key: pair.key }),
+      log: (line) => log(`HTTPS: ${line}`),
+    });
+    if (httpsConf.port === port) {
+      secured.problem = 'the HTTPS port is the same as the plain port';
+      sayOnce(`HTTPS: ${secured.problem}`);
+      return;
+    }
+    listen();
+  }
+  function listen() {
+    if (!stopped) secure.listen(httpsConf.port, HOST);
+  }
+  // Resolves when the HTTPS port is free again.
+  function stopSecure() {
+    if (stopped) return Promise.resolve();
+    stopped = true;
+    clearTimeout(retry);
+    secured.cert?.stop();
+    const wasListening = secured.listening;
+    secured.listening = false;
+    wssSecure?.close();
+    const done = new Promise((resolve) => (wasListening ? secure.close(resolve) : resolve()));
+    // A connection that never sent a byte has nothing to finish, and the
+    // HTTP server does not know of it yet.
+    for (const socket of tlsSockets) if (socket.bytesRead === 0) socket.destroy();
+    return done;
+  }
+  if (httpsConf) {
+    // One close, one set of sockets, whatever the number of ports.
+    const closePlain = server.close.bind(server);
+    server.close = (done) => {
+      const both = Promise.all([stopSecure(), new Promise((resolve) => closePlain(resolve))]);
+      if (done) both.then(() => done());
+      return server;
+    };
+    const idle = server.closeIdleConnections.bind(server);
+    server.closeIdleConnections = () => {
+      secure?.closeIdleConnections();
+      idle();
+    };
+    const all = server.closeAllConnections.bind(server);
+    server.closeAllConnections = () => {
+      secure?.closeAllConnections();
+      for (const socket of tlsSockets) socket.destroy();
+      all();
+    };
+  }
+  const sockets = {
+    get clients() {
+      return wssSecure ? new Set([...wss.clients, ...wssSecure.clients]) : wss.clients;
+    },
+    close: () => {
+      wss.close();
+      wssSecure?.close();
+    },
+  };
+
   return new Promise((resolve, reject) => {
     // The WebSocket server re-emits the HTTP server's listen error; that is
     // this promise's rejection, not a crash.
@@ -287,7 +423,8 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     server.once('error', fail);
     server.listen(port, HOST, () => {
       server.off('error', fail);
-      resolve({ server, wss });
+      if (httpsConf) startSecure();
+      resolve({ server, wss: sockets, https: secured });
     });
   });
 }

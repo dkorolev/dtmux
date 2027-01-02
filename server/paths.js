@@ -11,6 +11,8 @@ export const DEBUG_JOURNAL_FILE = path.join(STATE_DIR, 'debug-journal.jsonl');
 export const RECORDINGS_DIR = path.join(STATE_DIR, 'recordings');
 // Written by a soft restart for the daemon that follows; read once, then removed.
 export const HANDOVER_FILE = path.join(STATE_DIR, 'handover.json');
+// The https settings of the last start whose config file was good.
+export const HTTPS_FILE = path.join(STATE_DIR, 'https.json');
 
 // ~/.dtmux is for this user alone. Create it that way, and put an older
 // directory back to that if umask left it readable.

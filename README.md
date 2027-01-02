@@ -54,6 +54,44 @@ reloads itself within about ten seconds of the restart. A page in plain
 shell mode from before, and a tab that shows it is open elsewhere, need a
 reload by hand.
 
+## HTTPS
+
+An optional `https` block serves the same page a second time, over HTTPS,
+on a port of its own and under a name of your own.
+
+```yaml
+https:
+  host: dtmux.example
+  port: 7777
+  cert: /path/fullchain.pem
+  key: /path/privkey.pem
+```
+
+The page is then at `https://dtmux.example:7777/`. The plain address
+`http://127.0.0.1:7778/` does not change in any way. The name must resolve
+to 127.0.0.1, and dtmux still listens on this computer only. dtmux does not
+request a certificate. You provide one that covers the name, and its key in
+a file that only you can read. `~/` at the start of a path is your home.
+
+Each address needs its own sign-in code, as a browser keeps the two apart.
+`dtmux open` opens the HTTPS page when it works and the plain one
+otherwise, and `dtmux status` shows both.
+
+A renewed certificate is taken within a few seconds, with no restart. One
+that is wrong, or not valid yet, does not displace a certificate that
+works. From 14 days before the end of the certificate, `dtmux status`, the
+log and the HTTPS page say so. Trouble with the certificate or the port
+never stops dtmux: the plain page keeps working and `dtmux status` says
+what is wrong. A change of the `https` block itself takes effect at the
+next restart.
+
+dtmux can tell that it serves the certificate and that its dates hold. It
+cannot tell whether your browser trusts it or whether the name resolves.
+The log names neither your domain nor your files. Two places do hold the
+name: the health check on the plain port, which any program on this
+computer can ask, and `~/.dtmux/https.json`, which only you can read and
+which also holds the two paths.
+
 ## Config: `~/.dtmux.yaml`
 
 ```yaml
@@ -1123,7 +1161,8 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 | `server/daemon.js`         | the detached process; gentle shutdown on SIGTERM     |
 | `server/config.js`         | `~/.dtmux.yaml` loading and strict schema            |
 | `server/saved-windows.js`  | windows saved on stop, offered back as dotted tabs   |
-| `server/app.js`            | HTTP, static files, WebSocket routing, health check  |
+| `server/app.js`            | HTTP, HTTPS, static files, WebSocket routing, health |
+| `server/tls-cert.js`       | the certificate and key for the HTTPS page           |
 | `server/page-auth.js`      | the page secret, the typed code, and the claim       |
 | `public/page-code.js`      | the sign-in code alphabet and grouping               |
 | `public/page-signin.js`    | the page's code screen and stored secret             |

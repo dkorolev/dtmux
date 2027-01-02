@@ -32,7 +32,36 @@ export const SCHEMA = {
     default: null,
     check: checkInstructions,
   },
+  https: {
+    describe: 'mapping: host, port, cert, key (see README, "HTTPS")',
+    default: null,
+    check: checkHttps,
+    normalize: normalizeHttps,
+  },
 };
+
+const HTTPS_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function checkHttps(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'must be a mapping';
+  const problems = [];
+  const allowed = new Set(['host', 'port', 'cert', 'key']);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) problems.push(`unknown key "${key}"`);
+  }
+  if (typeof value.host !== 'string' || !HTTPS_HOST.test(value.host)) problems.push('host: must be a DNS name, not an IP address');
+  if (!Number.isInteger(value.port) || value.port < 1 || value.port > 65535) problems.push('port: must be an integer from 1 to 65535');
+  for (const key of ['cert', 'key']) {
+    if (typeof value[key] !== 'string' || !/^(?:\/|~\/)./.test(value[key])) problems.push(`${key}: must be a path that starts with / or ~/`);
+  }
+  return problems.length ? problems : null;
+}
+
+function normalizeHttps(value) {
+  if (!value) return null;
+  const full = (file) => (file.startsWith('~/') ? path.join(os.homedir(), file.slice(2)) : file);
+  return { host: value.host.toLowerCase(), port: value.port, cert: full(value.cert), key: full(value.key) };
+}
 
 export class ConfigError extends Error {
   constructor(file, problems) {

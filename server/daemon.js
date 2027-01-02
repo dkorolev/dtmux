@@ -19,7 +19,9 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { startServer, HOST, DEFAULT_SESSION } from './app.js';
 import { TMUX_BIN, TMUX_SOCKET, readArgs, tmuxArgs } from './tmux-control.js';
-import { PID_FILE, STATE_DIR, LOG_FILE, HANDOVER_FILE, tightenState, writePrivate } from './paths.js';
+import { PID_FILE, STATE_DIR, LOG_FILE, HANDOVER_FILE, HTTPS_FILE, tightenState, writePrivate } from './paths.js';
+import { loadConfig } from './config.js';
+import { keepHttps, lastingHttps } from './tls-cert.js';
 import { exportKitty, importKitty } from './kitty-tracker.js';
 import { saveOnStop, allSaved } from './saved-windows.js';
 import { closeAgents } from './agent-close.js';
@@ -77,10 +79,13 @@ async function listen() {
   recoverSnapshot();
   // After a restart the old daemon has just let go of the port; give the OS a
   // moment if it has not caught up.
+  const { conf: https, fromConfig } = lastingHttps({ load: () => loadConfig().https, file: HTTPS_FILE, log });
   for (let tries = 0; ; tries++) {
     try {
       ({ server, wss } = await startServer({
         port,
+        https,
+        log,
         onStop: () => shutdown('Stop'),
         onRestart: () => shutdown('Restart button', { restart: true }),
         onSoftRestart: () => shutdown('Soft restart button', { restart: true, soft: true }),
@@ -99,6 +104,7 @@ async function listen() {
   tracker = startTracker({ createWatcher: createPaneWatcher, log });
   tightenState();
   writePrivate(PID_FILE, JSON.stringify({ pid: process.pid, port }) + '\n');
+  if (fromConfig) keepHttps({ conf: https, file: HTTPS_FILE, write: writePrivate });
   journal('daemon.listening', { host: HOST, port, tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION });
   log(`listening on http://${HOST}:${port}/  (tmux -L ${TMUX_SOCKET}, session "${DEFAULT_SESSION}")`);
 }

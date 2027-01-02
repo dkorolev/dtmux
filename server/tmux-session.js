@@ -462,15 +462,17 @@ const TROUBLE_LOG = new Set([
 
 // A line for dtmux.log, or null when this client log is routine. The page's
 // message is untrusted: control characters become spaces, and it is cut short.
+const PAGE_ADDRESS = /\b(?:https?|wss?):\/\/[^\s\/"'\\)]+/gi;
 export function clientLogLine(session, msg) {
   const kind = typeof msg?.kind === 'string' ? msg.kind : '';
   if (!TROUBLE_LOG.has(kind)) return null;
   const raw = typeof msg?.message === 'string' ? msg.message : '';
-  const message = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
+  // The address of the page says where a person runs dtmux. It stays out.
+  const message = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(PAGE_ADDRESS, '').slice(0, 200);
   let details = '';
   if (msg?.details && typeof msg.details === 'object') {
     try {
-      details = JSON.stringify(msg.details).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
+      details = JSON.stringify(msg.details).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(PAGE_ADDRESS, '').slice(0, 200);
     } catch {}
   }
   const tail = [message, details].filter(Boolean).join(' ');

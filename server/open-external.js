@@ -15,15 +15,16 @@ export function openExternal(url) {
       : process.platform === 'win32'
         ? ['cmd', ['/c', 'start', '', u.href]]
         : ['xdg-open', [u.href]];
-  console.log(`open ${u.href}`);
+  // Where a link leads is the person's business. The log gets the kind only.
+  console.log(`open a ${u.protocol.slice(0, -1)} link`);
   // Report failures: a silent `open` that does nothing is hard to tell apart
   // from a click that never arrived.
-  const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
-  let err = '';
-  child.stderr.on('data', (d) => (err += d));
-  child.on('error', (e) => console.error(`open failed: ${e.message}`));
-  child.on('exit', (code) => {
-    if (code) console.error(`open exited ${code}: ${err.trim()}`);
+  // What the opener prints can name the host or a folder of the person's, so
+  // none of it is kept.
+  const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+  child.on('error', (e) => console.error(`open failed: ${e.code || 'error'}`));
+  child.on('exit', (code, signal) => {
+    if (code || signal) console.error(`open exited ${code ?? signal}`);
   });
   child.unref();
 }
