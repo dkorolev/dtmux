@@ -11,6 +11,7 @@ import { TMUX_SOCKET } from './tmux-control.js';
 import { startCommand } from './locate.js';
 import { VENDOR, readRepoFile, repoFileExists, pageFingerprint, bakedCommit, gitCommit } from './assets.js';
 import { journal, errorInfo } from './debug-journal.js';
+import { answerClaim, loadOrCreateSecret, sameSecret } from './page-auth.js';
 
 // The command the page shows for starting the daemon again once it is gone.
 const START_CMD = startCommand();
@@ -19,6 +20,11 @@ export const DEFAULT_SESSION = process.env.DTMUX_SESSION || 'dtmux';
 export const HEALTH_PATH = '/dtmux/health';
 // Close code for a page whose session another page took (see tmux-mode.js).
 export const TAKEN_CODE = 4001;
+// Close code for a page whose secret was refused. The page drops that secret
+// and asks to be signed in again. Keep in sync with public/page-signin.js.
+export const AUTH_CODE = 4003;
+const AUTH_TIMEOUT_MS = 5000;
+const MAX_PENDING_AUTH = 32;
 
 const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
 const isLoopback = (addr) => addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
@@ -81,6 +87,7 @@ function resolveStatic(pathname) {
 // `onStop` runs when a page asks the daemon to stop, `onRestart` when it asks
 // for a full restart, `onSoftRestart` for a soft one (tmux keeps running).
 export function startServer({ port, onStop = () => {}, onRestart = () => {}, onSoftRestart = () => {} }) {
+  const secret = loadOrCreateSecret();
   const server = http.createServer((req, res) => {
     // The page is a terminal. Another site must not put it in a frame.
     res.setHeader('X-Frame-Options', 'DENY');
@@ -89,10 +96,28 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
       res.writeHead(403).end('forbidden');
       return;
     }
+    const hostName = String(req.headers.host).replace(/:\d{1,5}$/, '').toLowerCase();
+    if ((req.method === 'GET' || req.method === 'HEAD') && hostName !== '127.0.0.1') {
+      const asked = String(req.headers.host).match(/:(\d{1,5})$/);
+      const samePort = asked ? asked[1] : String(server.address()?.port || port);
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      res.writeHead(302, { Location: `http://127.0.0.1:${samePort}${url.pathname}${url.search}`, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
     const url = new URL(req.url, `http://${req.headers.host}`);
     const { pathname } = url;
+    if (pathname === '/dtmux/claim') {
+      if (req.method !== 'POST' || !isLocalRequest(req, { requireOrigin: true })) {
+        res.writeHead(403).end('forbidden');
+        return;
+      }
+      answerClaim(req, res, secret);
+      return;
+    }
     if (pathname === '/dtmux/forget-saved') {
-      if (req.method !== 'POST' || req.headers['x-dtmux-cli'] !== '1' || req.headers.origin !== undefined) {
+      const given = req.headers['x-dtmux-secret'];
+      if (req.method !== 'POST' || req.headers['x-dtmux-cli'] !== '1' || req.headers.origin !== undefined || typeof given !== 'string' || !sameSecret(given, secret)) {
         res.writeHead(403).end('forbidden');
         return;
       }
@@ -142,8 +167,11 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
     if (!isLoopback(socket.remoteAddress)) socket.destroy();
   });
 
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  // A pasted image of 12 MiB is about 16 MiB as base64. 32 MiB leaves room
+  // for that message.
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 32 * 1024 * 1024 });
   const owners = new Map(); // session -> the page's socket that has it
+  const waiting = [];
   wss.on('connection', (ws, req) => {
     // Local, same-origin only: refuse non-loopback sockets, DNS-rebound Host
     // headers, missing/null Origins, and handshakes coming from other sites.
@@ -152,6 +180,65 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
       ws.close(1008, 'bad origin');
       return;
     }
+    ws.on('error', (err) => journal('ws.error', { error: errorInfo(err) }));
+    // Nothing attaches until the first message is the page secret. A full
+    // queue drops the oldest waiter, so idle sockets cannot keep the page out.
+    // A page that sends auth in onopen leaves the queue before a flood can
+    // make it the oldest waiter.
+    if (waiting.length >= MAX_PENDING_AUTH) {
+      const oldest = waiting.shift();
+      oldest.close(1008, 'replaced');
+    }
+    waiting.push(ws);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      const at = waiting.indexOf(ws);
+      if (at >= 0) waiting.splice(at, 1);
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => {
+      finish();
+      tellOldPage(ws, req);
+    }, AUTH_TIMEOUT_MS);
+    ws.once('close', finish);
+    ws.once('message', (raw) => {
+      finish();
+      let msg = null;
+      try {
+        msg = JSON.parse(raw);
+      } catch {}
+      // A page from before the sign-in sends no auth message. The idle notice
+      // is what that page already obeys to reload itself.
+      if (msg?.t !== 'auth') {
+        journal('ws.rejected', { reason: 'old-page' });
+        tellOldPage(ws, req);
+        return;
+      }
+      const given = typeof msg.secret === 'string' ? msg.secret : '';
+      if (!sameSecret(given, secret)) {
+        journal('ws.rejected', { reason: 'bad-secret' });
+        ws.close(AUTH_CODE, 'sign in');
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ t: 'auth-ok' }));
+      } catch {}
+      attachPage(ws, req);
+    });
+  });
+
+  function tellOldPage(ws, req) {
+    const asked = new URL(req.url, `http://${req.headers.host}`).searchParams.get('session') || DEFAULT_SESSION;
+    const session = /^[\w.-]{1,64}$/.test(asked) ? asked : DEFAULT_SESSION;
+    try {
+      ws.send(JSON.stringify({ t: 'idle', build: readBuild(), session }));
+    } catch {}
+    ws.close(1008, 'reload');
+  }
+
+  function attachPage(ws, req) {
     const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
     const cols = Math.max(2, Math.trunc(Number(params.get('cols'))) || 80);
     const rows = Math.max(2, Math.trunc(Number(params.get('rows'))) || 24);
@@ -187,7 +274,7 @@ export function startServer({ port, onStop = () => {}, onRestart = () => {}, onS
       if (owners.get(session) === ws) owners.delete(session);
     });
     attachTmuxSession(ws, { session, cols, rows, commit: readCommit(), build: readBuild(), onStop, onRestart, onSoftRestart });
-  });
+  }
 
   return new Promise((resolve, reject) => {
     // The WebSocket server re-emits the HTTP server's listen error; that is

@@ -18,6 +18,7 @@ const { savedFor, addSaved, takeSaved } = await import('../server/saved-windows.
 const { trackedOf } = await import('../server/window-panes.js');
 const { flipsSummary, modelText, recordingText, stateWord, tabBadge, tabLabel } = await import('../public/tab-summary.js');
 const { startServer } = await import('../server/app.js');
+const { sendAuth } = await import('./ws-auth.js');
 
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const tmux = (...args) => execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -348,7 +349,19 @@ async function page(port, session) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, { headers: { Origin: `http://127.0.0.1:${port}` } });
   const got = [];
   ws.on('message', (raw) => got.push(JSON.parse(raw)));
+  sendAuth(ws);
   await new Promise((resolve, reject) => ws.once('open', resolve).once('error', reject));
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for auth')), 5000);
+    const check = () => {
+      if (got.some((m) => m.t === 'auth-ok')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    ws.on('message', check);
+    check();
+  });
   return { ws, got, send: (m) => ws.send(JSON.stringify(m)), state: () => got.findLast((m) => m.t === 'state') };
 }
 

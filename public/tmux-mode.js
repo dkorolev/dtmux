@@ -8,6 +8,7 @@
 // tmux prefix key is the exception: prefix sequences go through tmux's own
 // key bindings, so splits, new windows and the rest keep working.
 import { withoutTicks } from './inline-code.js';
+import { AUTH_CODE, getPageSecret } from './page-signin.js';
 import { createTerminal, leaveQueriesToTmux, base64ToBytes, socketUrl, DEFAULT_TEXT_SIZE, TEXT_SIZE_MIN, TEXT_SIZE_MAX, textSize, saveTextSize } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
 import { makePanels } from './panels.js';
@@ -19,7 +20,7 @@ import { makeTabViews } from './tab-views.js';
 import { makeSplitSizes, makeSplitView, splitGeometry } from './split-view.js';
 import { orderTabs, parseLayout, paneBorders, tmuxKeyName, windowSwitchDirection } from './tmux-util.js';
 
-export function startTmuxMode({ container, toolbar, params }) {
+export function startTmuxMode({ container, toolbar, params, signInAgain = () => {} }) {
   const tabDebug = tabSwitchDebug(params.get('debugTabs') === '1');
   const stage = document.createElement('div');
   stage.className = 'tmux-stage';
@@ -180,6 +181,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     ws = new WebSocket(socketUrl(query));
     sentSizes.clear(); // tmux keeps them for one connection
     ws.onopen = () => {
+      ws.send(JSON.stringify({ t: 'auth', secret: getPageSecret() }));
       if (retry) {
         clearTimeout(retry.overlayTimer);
         stage.querySelector('.tmux-overlay')?.remove();
@@ -196,7 +198,8 @@ export function startTmuxMode({ container, toolbar, params }) {
     ws.onclose = (ev) => {
       replay.close();
       tabDebug.disconnected();
-      if (ev.code === TAKEN_CODE) showTaken();
+      if (ev.code === AUTH_CODE) signInAgain();
+      else if (ev.code === TAKEN_CODE) showTaken();
       else if (!ended) retryConnect(ev.reason, ev.code);
     };
     ws.onerror = () => {

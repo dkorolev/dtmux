@@ -5,6 +5,7 @@
 import { startTmuxMode } from './tmux-mode.js';
 import { startShellMode } from './shell-mode.js';
 import { bindTabStripWheel } from './tmux-util.js';
+import { clearPageSecret, ensureSignedIn } from './page-signin.js';
 
 const statusEl = document.getElementById('status');
 const indicatorEl = document.getElementById('indicator');
@@ -43,4 +44,24 @@ bindTabStripWheel(toolbar.tabs);
 const params = new URLSearchParams(location.search);
 const container = document.getElementById('terminal');
 const start = params.get('mode') === 'shell' ? startShellMode : startTmuxMode;
-window.app = start({ container, toolbar, params }); // handy for debugging
+
+function launch() {
+  container.replaceChildren();
+  try {
+    window.app = start({
+      container,
+      toolbar,
+      params,
+      signInAgain: () => {
+        clearPageSecret();
+        location.reload();
+      },
+    }); // handy for debugging
+  } catch {
+    const line = document.createElement('p');
+    line.textContent = 'The terminal could not start. Reload the page.';
+    container.replaceChildren(line);
+  }
+}
+
+ensureSignedIn(launch);

@@ -25,6 +25,16 @@ body {
   overflow: hidden;
 }
 
+.page-signin {
+  padding: 48px 24px;
+  text-align: center;
+}
+
+.page-signin-code {
+  font: 28px Menlo, "SF Mono", Monaco, Consolas, monospace;
+  letter-spacing: 0.08em;
+}
+
 #toolbar {
   position: fixed;
   top: 0;

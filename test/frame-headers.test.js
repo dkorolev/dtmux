@@ -1,7 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
-import { HEALTH_PATH, startServer } from '../server/app.js';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const tmuxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmux-frame-tmux-'));
+const socket = `dtmux-test-frame-${process.pid}`;
+Object.assign(process.env, { TMUX_TMPDIR: tmuxRoot, DTMUX_TMUX_SOCKET: socket, DTMUX_TMUX_BIN: 'tmux' });
+await import('./temp-state.js');
+test.after(() => {
+  spawnSync('tmux', ['-L', socket, 'kill-server'], { stdio: 'ignore' });
+  fs.rmSync(tmuxRoot, { recursive: true, force: true });
+});
+
+const { HEALTH_PATH, startServer } = await import('../server/app.js');
 
 function get(port, path, headers = {}) {
   return new Promise((resolve, reject) => {
