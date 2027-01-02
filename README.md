@@ -132,6 +132,7 @@ remotes:
   under a second where a fresh login takes several. dtmux never forwards the
   ssh agent or X11 to a machine it manages, whatever `~/.ssh/config` says.
   A program on that machine cannot use the keys of your agent.
+  A remote X11 program will not show on this computer either.
 - **Sandboxes** ask first. The tab shows a form with the minutes to live, the
   size and the SSH tunnel for going to the internet, filled in from the config; Esc closes it and nothing is
   made. Making one takes a few minutes. Nobody in it has root, and its traffic
@@ -1052,7 +1053,9 @@ in-memory daemon state that is not in tmux, on disk, or in the hand-over.
   A stale page reload and other client logs show in the browser console when
   debug messages are on. Only a client log that means trouble is also written
   to `~/.dtmux/dtmux.log`. The debug journal in `~/.dtmux/debug-journal.jsonl`
-  is off unless `DTMUX_DEBUG_JOURNAL=1`.
+  is off unless `DTMUX_DEBUG_JOURNAL=1`. That setting is read on a full start.
+  A soft restart keeps the environment of the daemon it replaces, so
+  `DTMUX_DEBUG_JOURNAL=1 dtmux restart` does not turn the journal on.
 - Right-click **+** and choose **Watch remote tmux…** to open a green,
   read-only tab for an existing tmux session. Paste a command such as
   `ssh -t my-host 'tmux attach -r -t work'`, or enter `my-host/work`.

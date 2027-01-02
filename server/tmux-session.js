@@ -467,7 +467,14 @@ export function clientLogLine(session, msg) {
   if (!TROUBLE_LOG.has(kind)) return null;
   const raw = typeof msg?.message === 'string' ? msg.message : '';
   const message = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
-  return `client-log ${session} ${kind}${message ? `: ${message}` : ''}`;
+  let details = '';
+  if (msg?.details && typeof msg.details === 'object') {
+    try {
+      details = JSON.stringify(msg.details).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
+    } catch {}
+  }
+  const tail = [message, details].filter(Boolean).join(' ');
+  return `client-log ${session} ${kind}${tail ? `: ${tail}` : ''}`;
 }
 
 function recordClientLog(session, msg) {
