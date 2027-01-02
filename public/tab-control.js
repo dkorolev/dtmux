@@ -18,8 +18,6 @@ export function controlProblem(tab, panes, status) {
 // What Preview does with the text of the tab.
 const LOCALLY = 'To go back to an agent that just exited, type “Resume the coding agent”. That is prepared on this computer without a model.';
 export const disclosure = () => `A local model gets your instruction and the recent text of this terminal. Of a list of saved sessions it gets only how old they are. ${LOCALLY}`;
-// The same in short. The rest unfolds below it.
-export const inShort = () => 'A local model drafts the line, on this computer.';
 // Where the line in the preview is from.
 export function origin({ model, resume, own }) {
   if (resume === 'session') return 'prepared on this computer, without a model';
@@ -76,62 +74,29 @@ export function shortcut(e, { field, mac }) {
 }
 
 // `onTerminal(tab)` shows its terminal, to type in it.
-export function makeTabControl({ send, focus, notice, onTerminal = () => {}, every = ticking, statusOf = () => null, now = Date.now, mac = onMac(), Recognition = speechOf(), lang = globalThis.navigator?.language || 'en-US' }) {
-  let current; // the dialog: { dialog, form }
+export function makeTabControl({ send, onTerminal = () => {}, every = ticking, statusOf = () => null, now = Date.now, mac = onMac(), Recognition = speechOf(), lang = globalThis.navigator?.language || 'en-US' }) {
   let sequence = 0;
   let offline = false;
-  const forms = new Set(); // the dialog's, and one for each split tab
+  const forms = new Set(); // one for each split tab
   // What was typed for a tab and not sent, by its long id, for as long as the
   // page is open: { instruction, line,
   // original, to }, `to` who the line was for.
   const unsent = new Map();
 
-  function available(tab, state) {
-    return tab?.active && !tab.watch && !tab.deleting && !tab.remote &&
-      state.panes.filter((p) => p.window === tab.id).length === 1;
-  }
-  // The field of a split view is where to ask, for now. The dialog has no entry.
-  const menuItems = () => [];
-  const inlineOf = (tab) => [...forms].find((form) => form.inline && form.uid === tab?.uid);
-  // Open the dialog, or say why not. A split tab has its own field.
-  function ask(tab, state) {
-    const inline = inlineOf(tab);
-    if (inline) return inline.focus();
-    const problem = controlProblem(tab, state?.panes ?? [], statusOf(tab));
-    if (problem) notice(problem);
-    else open(tab);
-  }
   function sync(state) {
     offline = false;
     for (const form of forms) {
       const tab = state.windows.find((w) => w.id === form.tab.id && w.uid === form.uid);
-      if (form.inline) form.sync(tab, controlProblem(tab, state.panes, statusOf(tab)));
-      else if (available(tab, state)) form.sync(tab, '');
-      else {
-        const sending = form.sending();
-        close();
-        if (!sending) notice('The tab changed, so nothing was sent. Start again to make a new preview.');
-      }
+      form.sync(tab, controlProblem(tab, state.panes, statusOf(tab)));
     }
   }
   // Its status came: the shell in it may have closed.
   function refresh(tab, state) {
-    for (const form of forms) if (form.uid === tab.uid) form.sync(tab, form.inline ? controlProblem(tab, state?.panes ?? [], statusOf(tab)) : '');
-  }
-  function close() {
-    if (!current) return;
-    const { dialog, form } = current;
-    current = null;
-    if (form.sending()) notice(`${INTERRUPTED.title}. ${INTERRUPTED.text}`, 'error');
-    form.dispose();
-    dialog.close();
-    dialog.remove();
-    focus();
+    for (const form of forms) if (form.uid === tab.uid) form.sync(tab, controlProblem(tab, state?.panes ?? [], statusOf(tab)));
   }
   // Another tab is asked for, or the connection is gone: no draft is good for
   // sending any more. What was typed stays.
   function suspend(reason, { lost = false } = {}) {
-    close();
     offline ||= lost;
     for (const form of forms) form.suspend(reason, { lost });
   }
@@ -139,12 +104,12 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     for (const form of forms) if (form.receive(msg)) return;
   }
 
-  // The two fields and their buttons, in the dialog or in a split tab. Between
+  // The two fields and their buttons, in a split tab. Between
   // them is one place that says what is going on, or how it went.
-  function makeForm(first, { inline, onDone, leave = () => {} }) {
+  function makeForm(first) {
     let tab = first;
-    const root = el(inline ? 'section' : 'div', `composer${inline ? ' inline' : ''}`);
-    if (inline) root.setAttribute('aria-label', 'Give an instruction');
+    const root = el('section', 'composer inline');
+    root.setAttribute('aria-label', 'Give an instruction');
     const field = (caption, placeholder) => {
       const label = el('label');
       const name = el('span', '', caption);
@@ -161,9 +126,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     const preview = field('Preview', '');
     const key = mac ? '⌘ Enter' : 'Ctrl+Enter';
     const what = el('p', 'what');
-    const more = el('details', 'what');
-    const [moreShort, moreText] = [el('summary'), el('p')];
-    more.append(moreShort, moreText);
     const hint = el('span', 'keys');
     const status = el('div', 'outcome');
     status.setAttribute('role', 'status');
@@ -208,7 +170,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     buttons.append(hint, newer, cancel, generate, submit);
     // The buttons stay below what scrolls, so they never cover it.
     const fields = el('div', 'fields');
-    fields.append(request.label, consent, preview.label, steps, what, more);
+    fields.append(request.label, consent, preview.label, steps, what);
     root.append(fields, callout, buttons);
     for (const b of [mic, newer, cancel, generate, submit, refuse, allow, show]) b.type = 'button';
 
@@ -267,10 +229,10 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     // As tall as its text, up to a limit from which on it scrolls.
     function grow() {
       const top = fields.scrollTop;
-      const room = inline ? root.parentElement?.clientHeight || Infinity : globalThis.innerHeight;
+      const room = root.parentElement?.clientHeight || Infinity;
       for (const { label, input } of [request, preview]) {
         if (label.hidden) continue;
-        const most = Math.max(62, Math.min(inline ? 168 : 320, Math.round(room * 0.3)));
+        const most = Math.max(62, Math.min(168, Math.round(room * 0.3)));
         const at = input.scrollTop;
         input.style.height = 'auto';
         const need = input.scrollHeight + 2; // its borders
@@ -327,13 +289,9 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       }
       newer.hidden = phase !== 'review' || !other;
       put(newer, other?.mine ? 'Use my edited line' : 'Use the new draft');
-      cancel.hidden = (sending && !plan) || (inline && phase === 'write');
-      put(cancel, sending ? 'Stop' : inline && !drafting ? 'Discard' : 'Cancel');
+      cancel.hidden = (sending && !plan) || phase === 'write';
+      put(cancel, sending ? 'Stop' : drafting ? 'Cancel' : 'Discard');
       put(what, reviewing && !unseen ? about.trim() : '');
-      more.hidden = inline || drafting || reviewing;
-      put(moreShort, inShort());
-      put(moreText, disclosure());
-      callout.hidden = !note && !inline;
       callout.dataset.kind = note?.kind ?? 'idle';
       put(idle, note ? '' : `${key} drafts the line and sends it. Preview shows it first.`);
       callout.title = note ? '' : disclosure();
@@ -422,7 +380,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       const go = direct === true;
       drop();
       id = ++sequence;
-      more.open = false;
       if (document.activeElement === generate) request.input.focus(); // it is disabled now
       set('drafting');
       straight = direct;
@@ -457,8 +414,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         if (msg.left !== undefined) {
           if (msg.left) request.input.value = '';
           set('write', { kind: msg.left ? 'ok' : 'warn', title: msg.left ? `${program} exited` : `${program} did not exit`, text: msg.now, keep: true });
-          if (inline && had) request.input.focus();
-          if (msg.left) onDone?.(msg.now);
+          if (had) request.input.focus();
           return true;
         }
         // It led to where the rest can be seen. That is looked at right away,
@@ -473,9 +429,8 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         else {
           request.input.value = '';
           set('write', { kind: 'ok', title: pressed, text: `${what_} ${msg.closed ? 'The list closed.' : 'The screen changed.'}${now_}`.trim() });
-          onDone?.(`${pressed}.${what_} ${msg.closed ? 'The list closed.' : 'The screen changed.'}`);
         }
-        if (inline && had) request.input.focus();
+        if (had) request.input.focus();
       } else if (msg.sent) {
         id = original = null;
         const gone = preview.input.value;
@@ -483,8 +438,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         const had = root.contains(document.activeElement);
         const line = unseen ? gone : '';
         set('write', { kind: 'ok', title: `Sent to ${tab.name}`, text: line ? `Pasted ${line.length > 120 ? `${line.slice(0, 119)}…` : line} and pressed Enter.` : 'Pasted, and pressed Enter.', keep: Boolean(problem) }); // for who comes back to the tab
-        if (inline && had) request.input.focus();
-        onDone?.(`Sent to ${tab.name}. Pasted, and pressed Enter.`);
+        if (had) request.input.focus();
       } else if (msg.error) {
         const sending = phase === 'sending';
         const got = PASTED[msg.pasted] ? msg.pasted : 'unknown';
@@ -511,7 +465,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         stepsKeys.append(...plan.keys.map((k) => el('kbd', '', k)));
         steps.setAttribute('aria-label', `${plan.title}. ${stepsAbout.textContent}. Keys: ${plan.keys.join(', then ')}`);
         shownAt = now();
-        const here = !inline || root.contains(document.activeElement) || document.activeElement === document.body;
+        const here = root.contains(document.activeElement) || document.activeElement === document.body;
         set('review', { kind: 'info', title: 'Ready to press', text: 'Nothing is pressed yet.' });
         if (here) steps.focus();
         if (straight) send_(0);
@@ -542,7 +496,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
           preview.input.focus();
         };
         shownAt = now();
-        const here = !inline || root.contains(document.activeElement) || document.activeElement === document.body;
+        const here = root.contains(document.activeElement) || document.activeElement === document.body;
         // Only a line that was drafted just now goes by itself, and not one that
         // cannot go as it is.
         const direct = straight && !mine && !flaw();
@@ -551,7 +505,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
           text: !mine ? 'Nothing is sent yet.' : same ? 'Your edited line was kept.' : 'Another program is there now, so this is a new draft.',
         });
         if (direct) {
-          unseen = inline;
+          unseen = true;
           send_(0);
           if (phase !== 'sending') {
             unseen = false; // it did not go, so it is there to look at
@@ -597,13 +551,11 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     }
     root.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.isComposing || (phase !== 'drafting' && !(phase === 'sending' && plan) && !e.repeat)) return;
-      e.preventDefault(); // it does not close the dialog, too
+      e.preventDefault();
       stop();
     });
     show.addEventListener('click', () => {
-      const shown = tab;
-      leave();
-      onTerminal(shown);
+      onTerminal(tab);
     });
     // Keys are for the form alone, not for the page or the terminal by it.
     for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) root.addEventListener(type, (e) => e.stopPropagation());
@@ -618,23 +570,11 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     cancel.addEventListener('click', () => {
       // The second click of a double click is not for what the button is now.
       if (stop() || phase === 'sending' || now() - stoppedAt < CLICK_GUARD_MS) return;
-      if (!inline) {
-        discard();
-        return onDone?.('');
-      }
       drop();
       original = null;
       set('write', { kind: 'info', title: 'Draft discarded', text: 'Nothing was sent.' });
       request.input.focus();
     });
-    function discard() {
-      drop();
-      original = null;
-      request.input.value = preview.input.value = '';
-      phase = 'write';
-      save();
-    }
-
     // Adds text where the cursor is, or at the end, as if it was typed.
     function insert(text, { end = false } = {}) {
       if (!text || phase === 'sending') return;
@@ -695,7 +635,6 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
 
     const form = {
       el: root,
-      inline,
       get uid() { return tab.uid; },
       get tab() { return tab; },
       sending: () => phase === 'sending',
@@ -733,43 +672,10 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     return form;
   }
 
-  function open(tab) {
-    close();
-    const dialog = el('dialog', 'tab-control');
-    dialog.setAttribute('aria-labelledby', 'tab-control-title');
-    const title = el('strong');
-    title.id = 'tab-control-title';
-    const form = makeForm(tab, {
-      inline: false,
-      leave: close,
-      onDone(said) {
-        close();
-        if (said) notice(said);
-      },
-    });
-    const showName = () => (title.textContent = `Instruction for ${form.tab.name}`);
-    const { sync: syncForm } = form;
-    form.sync = (...args) => {
-      syncForm(...args);
-      showName();
-    };
-    showName();
-    dialog.append(title, form.el);
-    for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) dialog.addEventListener(type, (e) => e.stopPropagation());
-    dialog.addEventListener('cancel', (event) => {
-      event.preventDefault();
-      if (!form.sending() && !form.stop()) close();
-    });
-    current = { dialog, form };
-    document.body.append(dialog);
-    dialog.showModal();
-    form.grow();
-    form.focus();
-  }
   // The field of a split tab. The caller puts its `el` on the page and calls
   // `dispose` when the tab is not split any more.
   function inline(tab, state) {
-    const form = makeForm(tab, { inline: true });
+    const form = makeForm(tab);
     form.sync(tab, controlProblem(tab, state?.panes ?? [], statusOf(tab)));
     return form;
   }
@@ -778,13 +684,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
     if (document.visibilityState === 'hidden') for (const form of forms) form.quiet();
   });
   // Its view is changed from elsewhere. Not while something is going out: that
-  // would stop it half-way. The dialog of a tab that gets a field of its own closes,
-  // and what is typed in it goes there.
+  // would stop it half-way.
   const sending = (uid) => [...forms].some((form) => form.uid === uid && form.sending());
-  function leave(uid) {
-    if (current?.form.uid !== uid) return false;
-    close();
-    return true;
-  }
-  return { sending, leave, menuItems, ask, onMessage, sync, refresh, suspend, close, inline, isOpen: () => Boolean(current) };
+  return { sending, onMessage, sync, refresh, suspend, inline };
 }

@@ -98,7 +98,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     if (msg.t === 'keys' && hiddenPane(activePane)) return;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
-  const control = makeTabControl({ send, notice: showNotice, focus: () => focusActive(), onTerminal: (tab) => setView(tab.uid, 'terminal'), statusOf: (tab) => tracking.get(tab.uid) });
+  const control = makeTabControl({ send, onTerminal: (tab) => setView(tab.uid, 'terminal'), statusOf: (tab) => tracking.get(tab.uid) });
   const replay = makeStepReplay({ send, focus: () => focusActive() });
   let clientLogSent = 0;
   let clientLogResetAt = Date.now() + 60_000;
@@ -684,8 +684,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     // terminal, where it could be in the middle of a sentence for something else.
     const front = windows.find((w) => w.active);
     const flipped = front?.id === activeWindow && changed.has(front.uid);
-    let mine = flipped && windowEls.get(front.id)?.contains(document.activeElement);
-    for (const uid of changed) if (views.of(uid) === 'split' && control.leave(uid)) mine = flipped;
+    const mine = flipped && windowEls.get(front.id)?.contains(document.activeElement);
     const liveIds = new Set(windows.map((w) => w.id));
     for (const [id, el] of windowEls) {
       if (!liveIds.has(id)) {
@@ -893,7 +892,7 @@ export function startTmuxMode({ container, toolbar, params }) {
   // was last. The terminal can be scrolled, and its text selected and copied.
   const splitView = () => {
     const view = summaries.get(activeWindow);
-    return view?.composer && !replay.holds() && !control.isOpen() && !tabMenu && !document.querySelector('dialog[open], .confirm-delete, .tmux-prompt, .tab-rename') ? view : null;
+    return view?.composer && !replay.holds() && !tabMenu && !document.querySelector('dialog[open], .confirm-delete, .tmux-prompt, .tab-rename') ? view : null;
   };
   const inPane = (target) => target instanceof Element && target.closest('.split-view > .tmux-pane');
   const isField = (target) => target instanceof Element && target.closest('input, textarea, select, [contenteditable]');
@@ -1637,7 +1636,6 @@ export function startTmuxMode({ container, toolbar, params }) {
             ...(dir ? [copyItem('Copy recording folder', dir, 'Copied the recording’s folder.')] : []),
             ...copyMcp,
             ...ghItem,
-            ...control.menuItems(t.w, lastState),
             null,
             [
               'Disconnect',
@@ -1935,7 +1933,7 @@ export function startTmuxMode({ container, toolbar, params }) {
     send({ t: 'select-window', w: window, trace });
   }
   const eatWindowSwitch = (e) => {
-    if (!windowSwitchDirection(e) || control.isOpen() || replay.holds(e.target)) return;
+    if (!windowSwitchDirection(e) || replay.holds(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.type === 'keydown' && !e.repeat) switchWindow(windowSwitchDirection(e));

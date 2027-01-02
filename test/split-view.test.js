@@ -57,49 +57,41 @@ test('Enter alone is a new line, and never previews or sends while composing or 
     for (const field of ['request', 'preview']) assert.equal(shortcut({ ...key({ metaKey: true }), ...more }, { field, mac: true }), more.ctrlKey && field === 'preview' ? 'line' : null, JSON.stringify(more));
 });
 
-for (const kind of ['a split tab', 'the dialog']) {
-  test(`in ${kind} the button previews, and Cmd+Enter then pastes once, whatever is held down or clicked twice`, () => {
-    const s = setup();
-    let f;
-    if (kind === 'a split tab') f = s.inline();
-    else {
-      s.control.ask(s.state().windows[0], s.state());
-      f = s.parts(document.body.children.at(-1));
-    }
-    assert.equal(f.button('Preview').disabled, true);
-    f.type(f.request, 'run the tests');
-    assert.ok(!f.enter(f.request, { metaKey: false }).prevented, 'a new line');
-    const e = f.enter(f.request);
-    assert.ok(e.prevented && e.stopped, 'not for the page or the terminal');
-    f.enter(f.request, { repeat: true });
-    f.enter(f.request);
-    assert.equal(s.of('preview').length, 1);
-    f.request.fire('keydown', { key: 'Escape' }); // that one would go out by itself
-    f.ask();
-    const { id, w, uid, instruction } = s.of('preview').at(-1);
-    assert.deepEqual([w, uid, instruction], ['@1', 'one', 'run the tests']);
-    s.control.onMessage({ id, ...DRAFT });
-    assert.equal(document.activeElement, f.preview);
-    // The second click of a double click, and the same keys held or hit again.
-    f.button('Paste + Enter').fire('click');
-    assert.match(f.status(), /^Not sent yet\. .* press again\.$/);
-    f.enter(f.preview);
-    s.pass(300);
-    f.button('Paste + Enter').fire('click');
-    assert.equal(s.of('send').length, 0, 'nothing is sent later, either');
-    f.enter(f.preview, { repeat: true });
-    f.enter(f.preview, { metaKey: false });
-    assert.equal(s.of('send').length, 0);
-    f.enter(f.preview);
-    f.enter(f.preview);
-    f.button('Sending…').fire('click');
-    assert.deepEqual(s.of('send'), [{ t: 'tab-control', action: 'send', id, ticket: 'T1', input: 'make test' }]);
-    s.control.onMessage({ id, sent: true });
-    assert.equal(f.request.value, '');
-    assert.match(kind === 'a split tab' ? f.status() : s.notices.at(-1), /^Sent to one\. Pasted, and pressed Enter\.$/);
-    s.control.close();
-  });
-}
+test(`in a split tab the button previews, and Cmd+Enter then pastes once, whatever is held down or clicked twice`, () => {
+  const s = setup();
+  const f = s.inline();
+  assert.equal(f.button('Preview').disabled, true);
+  f.type(f.request, 'run the tests');
+  assert.ok(!f.enter(f.request, { metaKey: false }).prevented, 'a new line');
+  const e = f.enter(f.request);
+  assert.ok(e.prevented && e.stopped, 'not for the page or the terminal');
+  f.enter(f.request, { repeat: true });
+  f.enter(f.request);
+  assert.equal(s.of('preview').length, 1);
+  f.request.fire('keydown', { key: 'Escape' }); // that one would go out by itself
+  f.ask();
+  const { id, w, uid, instruction } = s.of('preview').at(-1);
+  assert.deepEqual([w, uid, instruction], ['@1', 'one', 'run the tests']);
+  s.control.onMessage({ id, ...DRAFT });
+  assert.equal(document.activeElement, f.preview);
+  // The second click of a double click, and the same keys held or hit again.
+  f.button('Paste + Enter').fire('click');
+  assert.match(f.status(), /^Not sent yet\. .* press again\.$/);
+  f.enter(f.preview);
+  s.pass(300);
+  f.button('Paste + Enter').fire('click');
+  assert.equal(s.of('send').length, 0, 'nothing is sent later, either');
+  f.enter(f.preview, { repeat: true });
+  f.enter(f.preview, { metaKey: false });
+  assert.equal(s.of('send').length, 0);
+  f.enter(f.preview);
+  f.enter(f.preview);
+  f.button('Sending…').fire('click');
+  assert.deepEqual(s.of('send'), [{ t: 'tab-control', action: 'send', id, ticket: 'T1', input: 'make test' }]);
+  s.control.onMessage({ id, sent: true });
+  assert.equal(f.request.value, '');
+  assert.match(f.status(), /^Sent to one\. Pasted, and pressed Enter\.$/);
+});
 
 test('an edited draft can be sent at once, and is checked first', () => {
   const s = setup();
@@ -203,13 +195,9 @@ test('a tab that cannot be given anything says why, and what is going out is int
   assert.equal(f.preview.value, 'make test');
 });
 
-test('a render keeps the focus, and in a split tab no dialog opens', () => {
+test('a render keeps the focus and what is typed', () => {
   const s = setup();
   const f = s.inline();
-  const boxes = document.body.children.length;
-  s.control.ask(s.state().windows[0], s.state());
-  assert.equal(document.body.children.length, boxes);
-  assert.equal(document.activeElement, f.request);
   f.type(f.request, 'half a th');
   s.control.sync(s.state('one', { name: 'other' }));
   s.control.refresh(s.state().windows[0], s.state());
@@ -358,17 +346,15 @@ test('a view chosen elsewhere is taken over, and one chosen here is not undone o
   assert.deepEqual(take([tab('c', 'terminal', 'summary')])[0], ['c']);
 });
 
-test('a tab that is split from elsewhere takes over what is in the dialog, without its preview', () => {
+test('a tab that is shown split again has what was typed for it, without its preview', () => {
   const s = setup();
-  const state = s.state();
-  s.control.ask(state.windows[0], state);
-  const d = s.parts(document.body.all((e) => e.classList?.contains('composer')).at(-1));
+  const d = s.inline();
   d.type(d.request, 'run the tests');
   d.ask();
   const { id, uid } = s.of('preview').at(-1);
   s.control.onMessage({ t: 'tab-control', id, ...DRAFT });
-  assert.equal(s.control.leave('two'), false);
-  assert.deepEqual([s.control.sending(uid), s.control.leave(uid), s.control.isOpen()], [false, true, false]);
+  assert.equal(s.control.sending(uid), false);
+  d.form.dispose(); // its terminal alone is shown
   assert.equal(s.of('cancel').at(-1).id, id);
   const f = s.inline();
   assert.deepEqual([f.request.value, f.preview.value], ['run the tests', 'make test']);
