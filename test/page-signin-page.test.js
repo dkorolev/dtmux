@@ -48,6 +48,67 @@ async function shownCode(terminal) {
   return code;
 }
 
+// These two come first: a page of an earlier test that still waits for its
+// code would draw into the page of a later one.
+test('the code screen copies the code, and its install note opens in place and stays open', async () => {
+  const page = installPage();
+  let status = 403;
+  globalThis.fetch = async () => ({ ok: false, status });
+  const copied = [];
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async (text) => copied.push(text) } }, configurable: true });
+  const { ensureSignedIn } = await loadSignin();
+  ensureSignedIn(() => {});
+  const code = await shownCode(page.terminal);
+  const find = (name) => page.terminal.all((node) => String(node.className).split(' ')[0] === name)[0];
+  const box = find('page-signin');
+
+  // The code is there twice: large, and in the drawing of the terminal after the command.
+  assert.equal(find('page-signin-code').textContent, code);
+  assert.equal(find('page-signin-term').textContent, `$ dtmux allow\nType the code the page shows: ${code}`);
+  assert.match(find('page-signin-line').textContent, /^Run dtmux allow in a terminal on the computer hosting this service and type this code, as drawn\.$/);
+
+  const copy = find('page-signin-copy');
+  await copy.fire('click');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(copied, [code]);
+  assert.equal(copy.classList.contains('done'), true);
+  assert.equal(find('page-signin-said').textContent, 'Copied');
+  assert.equal(find('page-signin-line').attributes.role, 'status');
+  assert.equal(find('page-signin-ask').attributes['aria-controls'], find('page-signin-note').id);
+
+  const ask = find('page-signin-ask');
+  const note = find('page-signin-note');
+  assert.equal(note.classList.contains('open'), false);
+  assert.match(note.textContent, /dtmux is open source/);
+  assert.match(note.textContent, /npm install && npm link/);
+  ask.fire('click');
+  assert.equal(note.classList.contains('open'), true);
+  assert.equal(ask.attributes['aria-expanded'], 'true');
+
+  // The line changes while the page waits. The screen is not built again.
+  status = 404;
+  for (let i = 0; i < 100 && !/Restart dtmux/.test(page.terminal.textContent); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.match(find('page-signin-line').textContent, /^Restart dtmux/);
+  assert.equal(find('page-signin'), box);
+  assert.equal(find('page-signin-note').classList.contains('open'), true);
+  assert.equal(page.terminal.textContent.split(code).length - 1, 2);
+  ask.fire('click');
+  assert.equal(note.classList.contains('open'), false);
+});
+
+test('a code that cannot be copied leaves the button as it was', async () => {
+  const page = installPage();
+  globalThis.fetch = async () => ({ ok: false, status: 403 });
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async () => Promise.reject(new Error('denied')) } }, configurable: true });
+  const { ensureSignedIn } = await loadSignin();
+  ensureSignedIn(() => {});
+  await shownCode(page.terminal);
+  const copy = page.terminal.all((node) => node.className === 'page-signin-copy')[0];
+  await copy.fire('click');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(copy.classList.contains('done'), false);
+});
+
 test('the code screen shows a code, and a claim that races a storage event launches once', async () => {
   const page = installPage();
   let release;
