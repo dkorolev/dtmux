@@ -44,7 +44,9 @@ this machine, and the page refuses to be shown in a frame. `localhost` and
 
 The first time in a browser, the page shows a 16-character code. Run
 `dtmux allow` in a terminal and type that code. `dtmux open` opens the page
-and then asks for the code the same way. The page keeps the sign-in, so the
+and then asks for the code the same way. `dtmux allow` works whatever the
+state of `~/.dtmux.yaml`. A dtmux that runs with its own `DTMUX_STATE_DIR`
+needs the same variable for `dtmux allow`. The page keeps the sign-in, so the
 bookmark works after that, including across restarts. A private window needs
 the code again. To sign every browser out, delete `~/.dtmux/page-secret` and
 restart dtmux. An active tmux page left open from before this sign-in
