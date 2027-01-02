@@ -735,42 +735,11 @@ body {
   color: #fff;
 }
 
-.tab-control {
-  width: min(580px, calc(100% - 32px));
-  max-height: calc(100% - 32px);
-  box-sizing: border-box;
-  padding: 14px 16px;
-  color: var(--fg);
-  background: var(--bar-bg);
-  border: 1px solid #555;
-  border-radius: 8px;
-  box-shadow: 0 10px 30px #000c;
-  overflow-wrap: anywhere;
-}
-.tab-control::backdrop {
-  background: #0009;
-}
-.tab-control > strong {
-  font-size: 16px;
-}
-.tab-control,
-.tab-control button {
-  font-size: 15px;
-}
-@media (max-width: 560px) {
-  .tab-control {
-    width: calc(100% - 16px);
-    max-height: calc(100% - 16px);
-    padding: 14px;
-  }
-}
-
-/* An instruction and its preview, in the dialog and in a split tab. */
+/* An instruction and its preview, in a split tab. */
 .composer {
   color-scheme: dark;
 }
-.composer,
-.tab-control[open] {
+.composer {
   display: flex;
   flex-direction: column;
   min-height: 0;
