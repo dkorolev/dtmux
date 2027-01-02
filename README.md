@@ -128,7 +128,9 @@ remotes:
   reopening it goes straight to ssh; the controller is asked only when that
   address does not answer. ssh connections are shared and kept open for
   hours (ControlMaster), so rejoining reuses one instead of logging in again:
-  under a second where a fresh login takes several.
+  under a second where a fresh login takes several. dtmux never forwards the
+  ssh agent or X11 to a machine it manages, whatever `~/.ssh/config` says.
+  A program on that machine cannot use the keys of your agent.
 - **Sandboxes** ask first. The tab shows a form with the minutes to live, the
   size and the SSH tunnel for going to the internet, filled in from the config; Esc closes it and nothing is
   made. Making one takes a few minutes. Nobody in it has root, and its traffic
