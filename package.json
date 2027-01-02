@@ -21,7 +21,7 @@
     "@xterm/addon-webgl": "^0.20.0-beta.329",
     "@xterm/xterm": "^6.1.0-beta.336",
     "node-pty": "^1.1.0",
-    "ws": "^8.22.1",
+    "ws": "^8.23.4",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
