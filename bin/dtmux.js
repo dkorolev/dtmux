@@ -254,16 +254,17 @@ async function writeAllowCode({ signedInOk = false } = {}) {
   console.log('The page should connect.');
 }
 
-// Start the daemon if needed, then write the code. Opens nothing.
+// Start the daemon if needed, then write the code. Opens nothing. A daemon
+// that runs is not started again, so signing in never depends on the config
+// file being valid at that moment.
 async function allowPage() {
-  await start();
+  if (!recordedDaemon()) await start();
   await writeAllowCode();
 }
 
 // Open the plain page, then the same as allow.
 async function openPage() {
-  await start();
-  const running = await runningDaemon();
+  const running = recordedDaemon() ?? (await start(), await runningDaemon());
   if (!running) die('dtmux is not running');
   openExternal(`http://${HOST}:${running.port}/`);
   await writeAllowCode({ signedInOk: true });
