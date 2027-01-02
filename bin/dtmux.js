@@ -13,11 +13,15 @@
 //   dtmux shell-integration zsh|bash   lines for the shell's rc file
 import fs from 'node:fs';
 import os from 'node:os';
+import readline from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { stringify } from 'yaml';
 import { loadConfig, ConfigError, CONFIG_PATH } from '../server/config.js';
 import { PID_FILE, LOG_FILE, STATE_DIR, ensureStateDir, keepPrivate } from '../server/paths.js';
+import { codeFile, readSecret, writeCodeFile } from '../server/page-auth.js';
+import { normalizeCode } from '../public/page-code.js';
+import { openExternal } from '../server/open-external.js';
 import { daemonSpawn, repoRoot } from '../server/locate.js';
 import { SHELLS } from '../server/shell-integration.js';
 import { journal } from '../server/debug-journal.js';
@@ -225,15 +229,57 @@ async function status() {
   }
 }
 
+function ask(prompt) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve) => {
+    rl.question(prompt, (answer) => {
+      rl.close();
+      resolve(answer);
+    });
+  });
+}
+
+// Ask for the code the page shows and write it. The code comes from the
+// terminal, never from argv or a URL.
+async function writeAllowCode({ signedInOk = false } = {}) {
+  const typed = await ask(signedInOk ? 'Type the code the page shows, or press Enter if it is already signed in: ' : 'Type the code the page shows: ');
+  if (signedInOk && !typed.trim()) {
+    console.log('Skipping sign-in.');
+    return;
+  }
+  const code = normalizeCode(typed);
+  if (!code) die('that is not a dtmux code');
+  ensureStateDir();
+  writeCodeFile(codeFile(), code);
+  console.log('The page should connect.');
+}
+
+// Start the daemon if needed, then write the code. Opens nothing.
+async function allowPage() {
+  await start();
+  await writeAllowCode();
+}
+
+// Open the plain page, then the same as allow.
+async function openPage() {
+  await start();
+  const running = await runningDaemon();
+  if (!running) die('dtmux is not running');
+  openExternal(`http://${HOST}:${running.port}/`);
+  await writeAllowCode({ signedInOk: true });
+}
+
 async function forgetSaved(id, session) {
   const running = recordedDaemon();
   if (!running) die('dtmux is not running');
   const url = new URL(`http://${HOST}:${running.port}/dtmux/forget-saved`);
   url.searchParams.set('id', id);
   if (session) url.searchParams.set('session', session);
+  const secret = readSecret();
+  if (!secret) die('the page secret is missing; restart dtmux');
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'x-dtmux-cli': '1' },
+    headers: { 'x-dtmux-cli': '1', 'x-dtmux-secret': secret },
     signal: AbortSignal.timeout(3000),
   });
   if (res.status !== 204) die(`could not forget saved tab ${id} (HTTP ${res.status})`);
@@ -256,9 +302,11 @@ function showConfig() {
 const restartLine = isSea()
   ? 'start this binary again; tmux, its windows and shells keep running'
   : 'run the code on disk now; tmux, its windows and shells keep running';
-const USAGE = `usage: dtmux [start | restart [--full] | kill | stop | status | config | models [install] | tabs | tab … | mcp | shell-integration zsh|bash]
+const USAGE = `usage: dtmux [start | open | allow | restart [--full] | kill | stop | status | config | models [install] | tabs | tab … | mcp | shell-integration zsh|bash]
 
   start    start the daemon unless it is running (the default)
+  open     open the page, then read the code it shows and sign this browser in
+  allow    read the code the page shows and sign that browser in, without opening a page
   restart  ${restartLine}
            (--full: save the windows as dotted tabs and end tmux as well)
   kill     stop it gently; its tmux sessions end with it (alias: stop)
@@ -287,6 +335,10 @@ async function cli() {
   else if (cmd === 'restart' && (args.length === 0 || (args.length === 1 && args[0] === '--full'))) await restart(args[0] === '--full');
   else if (cmd === 'shell-integration' && args.length === 1 && SHELLS[args[0]]) process.stdout.write(SHELLS[args[0]]);
   else if (cmd === 'forget-saved' && (args.length === 1 || args.length === 2)) await forgetSaved(...args);
+  else if (cmd === 'open' && args.length === 0) await openPage();
+  else if (cmd === 'open') die('dtmux open reads the code from the terminal; do not put the code on the command line', 2);
+  else if (cmd === 'allow' && args.length === 0) await allowPage();
+  else if (cmd === 'allow') die('dtmux allow reads the code from the terminal; do not put the code on the command line', 2);
   else if (cmd === 'tabs' || cmd === 'tab') {
     process.stdout.on('error', () => process.exit(1)); // such as "| head"
     const { tabCommand } = await import('../server/tab-commands.js');

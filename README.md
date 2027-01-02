@@ -10,6 +10,8 @@ bin/dtmux.js restart    # run the code on disk now; tmux and every shell keep ru
 bin/dtmux.js restart --full   # save the windows as dotted tabs, end tmux, start again
 bin/dtmux.js kill       # stop it gently; its tmux sessions end with it
 bin/dtmux.js status
+bin/dtmux.js open       # open the page and sign this browser in
+bin/dtmux.js allow      # sign in the page that is already showing a code
 bin/dtmux.js config     # validate ~/.dtmux.yaml, print the effective config
 bin/dtmux.js mcp        # serve the summaries of tracked tabs to an MCP client
 ```
@@ -37,7 +39,18 @@ opened again.
 
 Then open http://127.0.0.1:7778/. `?session=NAME` opens another tmux session
 and `?mode=shell` opens a plain shell, as before. The server answers only
-this machine, and the page refuses to be shown in a frame.
+this machine, and the page refuses to be shown in a frame. `localhost` and
+`[::1]` redirect to `127.0.0.1` on the same port.
+
+The first time in a browser, the page shows a 16-character code. Run
+`dtmux allow` in a terminal and type that code. `dtmux open` opens the page
+and then asks for the code the same way. The page keeps the sign-in, so the
+bookmark works after that, including across restarts. A private window needs
+the code again. To sign every browser out, delete `~/.dtmux/page-secret` and
+restart dtmux. An active tmux page left open from before this sign-in
+reloads itself within about ten seconds of the restart. A page in plain
+shell mode from before, and a tab that shows it is open elsewhere, need a
+reload by hand.
 
 ## Config: `~/.dtmux.yaml`
 
@@ -1102,13 +1115,16 @@ Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 
 | Path                       | Role                                                 |
 | -------------------------- | ---------------------------------------------------- |
-| `bin/dtmux.js`             | CLI: start, kill, status, config, mcp                |
+| `bin/dtmux.js`             | CLI: start, open, allow, kill, status, config, mcp   |
 | `bin/entry.js`             | dispatch inside the single binary                    |
 | `script/build-binary.mjs`  | builds that binary                                   |
 | `server/daemon.js`         | the detached process; gentle shutdown on SIGTERM     |
 | `server/config.js`         | `~/.dtmux.yaml` loading and strict schema            |
 | `server/saved-windows.js`  | windows saved on stop, offered back as dotted tabs   |
 | `server/app.js`            | HTTP, static files, WebSocket routing, health check  |
+| `server/page-auth.js`      | the page secret, the typed code, and the claim       |
+| `public/page-code.js`      | the sign-in code alphabet and grouping               |
+| `public/page-signin.js`    | the page's code screen and stored secret             |
 | `server/tmux-control.js`   | tmux control-mode protocol client                    |
 | `server/tmux-session.js`   | bridges one browser connection to a tmux session     |
 | `server/tracker.js`        | starts and follows recordings and tells the watcher  |

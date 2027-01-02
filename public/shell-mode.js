@@ -3,8 +3,9 @@ import { FitAddon } from '/vendor/addon-fit.mjs';
 import { WebglAddon } from '/vendor/addon-webgl.mjs';
 import { createTerminal, socketUrl } from './terminal-common.js';
 import { attachImagePaste, fileToMessage, flashPastedImage } from './paste-image.js';
+import { AUTH_CODE, getPageSecret } from './page-signin.js';
 
-export function startShellMode({ container, toolbar, params }) {
+export function startShellMode({ container, toolbar, params, signInAgain = () => {} }) {
   let ws = null;
   const send = (msg) => {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
@@ -51,7 +52,10 @@ export function startShellMode({ container, toolbar, params }) {
 
   function connect() {
     ws = new WebSocket(socketUrl({ mode: 'shell', cols: term.cols, rows: term.rows }));
-    ws.onopen = () => toolbar.setStatus('connected', 'ok');
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ t: 'auth', secret: getPageSecret() }));
+      toolbar.setStatus('connected', 'ok');
+    };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.t === 'out') term.write(msg.d);
@@ -61,8 +65,9 @@ export function startShellMode({ container, toolbar, params }) {
         term.write(`\r\n\x1b[90m[process exited with code ${msg.code}]\x1b[0m\r\n`);
       }
     };
-    ws.onclose = () => {
-      if (!toolbar.isBad()) toolbar.setStatus('disconnected', 'bad');
+    ws.onclose = (ev) => {
+      if (ev.code === AUTH_CODE) signInAgain();
+      else if (!toolbar.isBad()) toolbar.setStatus('disconnected', 'bad');
     };
     ws.onerror = () => toolbar.setStatus('error', 'bad');
   }

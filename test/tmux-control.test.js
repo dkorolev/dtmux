@@ -16,6 +16,7 @@ process.env.DTMUX_DEBUG_JOURNAL = '1';
 const { TmuxControl, quote } = await import('../server/tmux-control.js');
 const { paneInputCommand } = await import('../server/tmux-session.js');
 const { startServer } = await import('../server/app.js');
+const { sendAuth } = await import('./ws-auth.js');
 const { DEBUG_JOURNAL_FILE } = await import('../server/paths.js');
 const { DEBUG_JOURNAL_DEFAULT, isDebugJournalEnabled, journal } = await import('../server/debug-journal.js');
 const { parseLayout } = await import('../public/tmux-util.js');
@@ -226,6 +227,7 @@ test('reconnecting initializes the active pane first and every other pane once',
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, {
     headers: { Origin: `http://127.0.0.1:${port}` },
   });
+  sendAuth(ws);
   try {
     const initialized = [];
     let initial;
@@ -267,6 +269,7 @@ test('one tab can have a size of its own, which the others and the next connecti
   const { port } = server.address();
   const open = async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=120&rows=40`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+    sendAuth(ws);
     const state = await new Promise((resolve, reject) => {
       ws.once('error', reject);
       ws.on('message', (raw) => JSON.parse(raw).t === 'state' && resolve(JSON.parse(raw)));
@@ -309,6 +312,7 @@ test('the view of a tab is kept in tmux, and the page and a terminal can both ch
   const { server, wss } = await startServer({ port: 0 });
   const { port } = server.address();
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+  sendAuth(ws);
   let state;
   const acks = [];
   ws.on('message', (raw) => {
@@ -362,6 +366,7 @@ test('WebSocket session never loses tabs when keystrokes overlap tab switches', 
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?session=${session}&cols=80&rows=24`, {
     headers: { Origin: `http://127.0.0.1:${port}` },
   });
+  sendAuth(ws);
   const states = [];
   const waitFor = (pred, label) =>
     new Promise((resolve, reject) => {
