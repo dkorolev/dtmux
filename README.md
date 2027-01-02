@@ -35,7 +35,8 @@ before the switch keeps its `node …/dtmux-remote.js` command until it is
 opened again.
 
 Then open http://127.0.0.1:7778/. `?session=NAME` opens another tmux session
-and `?mode=shell` opens a plain shell, as before.
+and `?mode=shell` opens a plain shell, as before. The server answers only
+this machine, and the page refuses to be shown in a frame.
 
 ## Config: `~/.dtmux.yaml`
 

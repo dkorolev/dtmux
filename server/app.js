@@ -82,6 +82,9 @@ function resolveStatic(pathname) {
 // for a full restart, `onSoftRestart` for a soft one (tmux keeps running).
 export function startServer({ port, onStop = () => {}, onRestart = () => {}, onSoftRestart = () => {} }) {
   const server = http.createServer((req, res) => {
+    // The page is a terminal. Another site must not put it in a frame.
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
     if (!isLocalRequest(req)) {
       res.writeHead(403).end('forbidden');
       return;
