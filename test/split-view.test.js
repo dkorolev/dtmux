@@ -985,3 +985,49 @@ test('the box of a split tab keeps its room, and a line that goes by one key has
   g.control.onMessage({ id: 1, ...DRAFT });
   assert.equal(shown(h.preview), true);
 });
+
+test('what was sent off with one key goes on when another tab is looked at, and only a lost connection ends it', () => {
+  const DRAFT = { ticket: 'T1', program: 'zsh', agent: false, input: 'npm test', model: 'a model' };
+  const start = () => {
+    const s = setup();
+    const f = s.inline();
+    f.type(f.request, 'run the tests');
+    f.enter(f.request);
+    assert.equal(s.of('preview')[0].go, true);
+    return { s, f };
+  };
+  // To another tab while the model works: the draft still goes out, into this one.
+  let { s, f } = start();
+  s.control.suspend(LEFT);
+  s.control.sync(s.state('two'));
+  assert.equal(s.of('cancel').length, 0);
+  s.control.onMessage({ id: 1, ...DRAFT });
+  assert.deepEqual(s.of('send'), [{ t: 'tab-control', action: 'send', id: 1, ticket: 'T1', input: 'npm test' }]);
+  // And while it is typed in.
+  s.control.suspend(LEFT);
+  assert.equal(s.of('cancel').length, 0);
+  s.control.onMessage({ id: 1, sent: true });
+  assert.match(f.status(), /^Sent to one\. Pasted npm test and pressed Enter\.$/);
+  // An instruction in another tab does not end it either.
+  ({ s, f } = start());
+  s.control.sync(s.state('two'));
+  const g = s.inline('two', s.state('two'));
+  g.type(g.request, 'show the date');
+  g.enter(g.request);
+  assert.deepEqual([s.of('cancel').length, s.of('preview').map((m) => m.uid)], [0, ['one', 'two']]);
+  s.control.onMessage({ id: 1, ...DRAFT });
+  s.control.onMessage({ id: 2, ...DRAFT, ticket: 'T2', input: 'date' });
+  assert.deepEqual(s.of('send').map((m) => [m.id, m.input]), [[1, 'npm test'], [2, 'date']]);
+  // The connection is gone: nothing is known of it any more.
+  ({ s, f } = start());
+  s.control.suspend('The connection was interrupted.', { lost: true });
+  s.control.onMessage({ id: 1, ...DRAFT });
+  assert.equal(s.of('send').length, 0);
+  // A preview by the button stays with its tab, as before.
+  ({ s, f } = start());
+  s.control.onMessage({ id: 1, error: 'no', asked: true });
+  f.ask();
+  assert.equal(s.of('preview').at(-1).go, undefined);
+  s.control.suspend(LEFT);
+  assert.equal(s.of('cancel').length, 1);
+});

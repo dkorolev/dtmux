@@ -3,9 +3,11 @@ import { isStale } from './tab-summary.js';
 
 // Why a tab cannot be given an instruction, and what to do; '' when it can,
 // as far as the page knows. The daemon looks at the prompt itself.
+// A line that was sent off with the one key goes on all the same.
+const NOT_IN_FRONT = 'Go to this tab first.';
 export function controlProblem(tab, panes, status) {
   if (!tab || tab.deleting) return 'This tab is closing.';
-  if (!tab.active) return 'Go to this tab first.';
+  if (!tab.active) return NOT_IN_FRONT;
   if (tab.watch) return 'This tab is read-only.';
   if (panes.filter((p) => p.window === tab.id).length !== 1) return 'This needs a tab with a single terminal. Close the other terminals in it first.';
   if (tab.remote) return 'This works in tabs on this computer. Type into this one yourself.';
@@ -131,7 +133,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
   function suspend(reason, { lost = false } = {}) {
     close();
     offline ||= lost;
-    for (const form of forms) form.suspend(reason);
+    for (const form of forms) form.suspend(reason, { lost });
   }
   function onMessage(msg) {
     for (const form of forms) if (form.receive(msg)) return;
@@ -378,8 +380,12 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       if (id !== null) send({ t: 'tab-control', action: 'cancel', id });
       id = ticket = other = plan = null;
     }
-    function suspend(reason) {
+    // With the one key it was sent off to be done: drafted, and typed into its
+    // tab, whichever tab is looked at meanwhile. Only a lost connection ends that.
+    const away = () => straight && !plan && (phase === 'drafting' || phase === 'sending');
+    function suspend(reason, { lost = false } = {}) {
       dictation?.abort();
+      if (away() && !lost) return render();
       if (phase === 'sending') {
         drop(); // the daemon stops where it is
         set('stale', INTERRUPTED);
@@ -413,17 +419,19 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
       if (speaking() || problem || offline) return answer();
       if (!request.input.value.trim()) return answer({ kind: 'warn', title: 'Nothing to preview', text: 'Write an instruction first.' });
       for (const other of forms) if (other !== form) other.suspend('Another tab was previewed since. Preview again.');
+      const go = direct === true;
       drop();
       id = ++sequence;
       more.open = false;
       if (document.activeElement === generate) request.input.focus(); // it is disabled now
       set('drafting');
       straight = direct;
-      send({ t: 'tab-control', action: 'preview', id, w: tab.id, uid: tab.uid, instruction: request.input.value });
+      send({ t: 'tab-control', action: 'preview', id, w: tab.id, uid: tab.uid, instruction: request.input.value, ...(go ? { go } : {}) });
     }
     function send_(guard) {
       if (phase === 'drafting' || phase === 'sending') return;
-      if (speaking() || offline || problem) return answer();
+      const go = straight && !plan && guard === 0; // on its way by the one key
+      if (speaking() || offline || (problem && !(go && problem === NOT_IN_FRONT))) return answer();
       if (phase !== 'review' || !ticket) return answer({ kind: 'warn', title: 'Nothing sent', text: 'Preview again before you send this line.' });
       if (!plan && flaw()) return answer();
       if (now() - shownAt < guard) return answer({ kind: 'warn', title: 'Not sent yet', text: 'The draft had only just appeared. Read it, then press again.' });
@@ -474,7 +482,7 @@ export function makeTabControl({ send, focus, notice, onTerminal = () => {}, eve
         request.input.value = preview.input.value = '';
         const had = root.contains(document.activeElement);
         const line = unseen ? gone : '';
-        set('write', { kind: 'ok', title: `Sent to ${tab.name}`, text: line ? `Pasted ${line.length > 120 ? `${line.slice(0, 119)}…` : line} and pressed Enter.` : 'Pasted, and pressed Enter.' });
+        set('write', { kind: 'ok', title: `Sent to ${tab.name}`, text: line ? `Pasted ${line.length > 120 ? `${line.slice(0, 119)}…` : line} and pressed Enter.` : 'Pasted, and pressed Enter.', keep: Boolean(problem) }); // for who comes back to the tab
         if (inline && had) request.input.focus();
         onDone?.(`Sent to ${tab.name}. Pasted, and pressed Enter.`);
       } else if (msg.error) {

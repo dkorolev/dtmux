@@ -531,3 +531,41 @@ test('a refusal says which it is, whether a model was asked, and whether text is
   await gone.submit('pwd');
   assert.deepEqual([gone.replies[1].code, gone.replies[1].pasted], ['stale', 'no']);
 });
+
+test('a line sent off with the one key goes into its tab also when another tab is in front by then', async () => {
+  const go = { ...preview, go: true };
+  // Left while the model works, and while the line is on its way.
+  let f = fixture(async () => {
+    f.tab.active = false;
+    return 'pwd';
+  });
+  await f.control.handle(go);
+  assert.equal(f.replies[0].input, 'pwd');
+  await f.submit('pwd');
+  assert.deepEqual([f.replies.at(-1).sent, f.writes.length], [true, 2]);
+  for (const { script } of f.writes) assert.doesNotMatch(script, /window_active/, 'it does not ask whether the tab is in front');
+  // Anything else that changed still stops it.
+  for (const change of [
+    (x) => { x.tab.uid = 'reopened'; },
+    (x) => { x.tab.remote = {}; },
+    (x) => { x.view.panes.push({ id: '%7', window: '@3' }); },
+    (x) => { x.terminal.program = 'codex'; },
+    (x) => { x.terminal.prompt = '$ unfinished input'; },
+    (x) => x.control.handle({ action: 'cancel', id: 1 }),
+  ]) {
+    f = fixture();
+    await f.control.handle(go);
+    f.tab.active = false;
+    await change(f);
+    await f.submit('pwd');
+    assert.ok(f.replies.at(-1).error);
+    assert.equal(f.writes.length, 0);
+  }
+  // Without the one key the tab has to be in front, as before.
+  f = fixture();
+  await f.control.handle(preview);
+  f.tab.active = false;
+  await f.submit('pwd');
+  assert.deepEqual([Boolean(f.replies.at(-1).error), f.writes.length], [true, 0]);
+  for (const { script } of fixture().writes) assert.match(script, /window_active/);
+});
