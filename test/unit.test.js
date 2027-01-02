@@ -480,7 +480,7 @@ test('isLocalRequest accepts only loopback sockets, local Host headers, and matc
 test('a container runtime that is missing or idle is said in one short phrase', () => {
   assert.equal(runtimeWhy(127, '', ''), 'not installed');
   assert.equal(
-    runtimeWhy(1, 'Error: unable to connect to Podman socket: failed to read identity "/Users/dima/.local/share/containers/podman/machine/machine"', ''),
+    runtimeWhy(1, 'Error: unable to connect to Podman socket: failed to read identity "/Users/example/.local/share/containers/podman/machine/machine"', ''),
     'not running',
   );
   assert.equal(runtimeWhy(1, '', ''), 'exit 1');
