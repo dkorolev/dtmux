@@ -19,9 +19,13 @@ export function ensureStateDir() {
   if ((fs.statSync(STATE_DIR).mode & 0o777) !== 0o700) fs.chmodSync(STATE_DIR, 0o700);
 }
 
-function keepMode(file, mode) {
+// Take away the group and other bits. A file that is already private stays
+// as it is, including one the owner left read-only.
+function keepMode(file) {
   try {
-    if ((fs.statSync(file).mode & 0o777) !== mode) fs.chmodSync(file, mode);
+    const mode = fs.statSync(file).mode & 0o777;
+    const next = mode & 0o700;
+    if (mode !== next) fs.chmodSync(file, next);
   } catch {}
 }
 
@@ -30,7 +34,7 @@ function keepMode(file, mode) {
 export function writePrivate(file, data) {
   ensureStateDir();
   fs.writeFileSync(file, data, { mode: 0o600 });
-  keepMode(file, 0o600);
+  keepMode(file);
 }
 
 export function appendPrivate(file, data) {
@@ -39,13 +43,14 @@ export function appendPrivate(file, data) {
 }
 
 export function keepPrivate(file) {
-  keepMode(file, 0o600);
+  keepMode(file);
 }
 
-// Tighten what is already in ~/.dtmux. Directories become 0700. A file with
-// an execute bit, such as a script of the user's, is left as it is. Other
-// files, including leftover config backups, become 0600. recordings/ and
-// pastes/ keep their own files; only the directory mode is set here.
+// Tighten what is already in ~/.dtmux. Group and other bits are taken away.
+// A file with an execute bit, such as a script of the user's, is left as it
+// is. A private file keeps the owner bits it has, so a 0400 file stays 0400.
+// recordings/ and pastes/ keep their own files; only the directory mode is
+// set here.
 export function tightenState() {
   try {
     ensureStateDir();
@@ -67,8 +72,8 @@ export function tightenState() {
       continue;
     }
     try {
-      if (st.isDirectory()) fs.chmodSync(file, 0o700);
-      else if (st.isFile() && (st.mode & 0o111) === 0) fs.chmodSync(file, 0o600);
+      if (st.isDirectory()) fs.chmodSync(file, st.mode & 0o700);
+      else if (st.isFile() && (st.mode & 0o111) === 0) fs.chmodSync(file, st.mode & 0o700);
     } catch {}
   }
 }

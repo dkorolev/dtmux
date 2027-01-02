@@ -18,10 +18,11 @@ const repo = path.resolve(import.meta.dirname, '..');
 
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-test('tightenState makes the state directory 0700 and leftover files 0600, and leaves an executable script alone', () => {
+test('tightenState takes away group and other bits, keeps a 0400 file at 0400, and leaves an executable script alone', () => {
   fs.chmodSync(dir, 0o755);
   fs.writeFileSync(path.join(dir, 'live-windows.json'), '{}\n', { mode: 0o644 });
   fs.writeFileSync(path.join(dir, 'dtmux.yaml.before-sandbox'), 'port: 7778\n', { mode: 0o644 });
+  fs.writeFileSync(path.join(dir, 'kept-readonly'), 'stay\n', { mode: 0o400 });
   fs.writeFileSync(path.join(dir, 'draft-instruction.sh'), '#!/bin/sh\n', { mode: 0o700 });
   fs.mkdirSync(path.join(dir, 'recordings'), { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'recordings', 'keep.cast'), 'cast\n', { mode: 0o644 });
@@ -32,6 +33,7 @@ test('tightenState makes the state directory 0700 and leftover files 0600, and l
   assert.equal(mode(dir), 0o700);
   assert.equal(mode(path.join(dir, 'live-windows.json')), 0o600);
   assert.equal(mode(path.join(dir, 'dtmux.yaml.before-sandbox')), 0o600);
+  assert.equal(mode(path.join(dir, 'kept-readonly')), 0o400);
   assert.equal(mode(path.join(dir, 'draft-instruction.sh')), 0o700);
   assert.equal(mode(path.join(dir, 'recordings')), 0o700);
   assert.equal(mode(path.join(dir, 'recordings', 'keep.cast')), 0o644);
