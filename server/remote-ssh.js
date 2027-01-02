@@ -26,9 +26,13 @@ export function sshArgs(remote, host, address) {
   const user = kind.user(remote, host);
   return [
     // Whoever is there gets nothing of this computer, whatever ~/.ssh/config says.
+    // ClearAllForwardings stays on sandboxes only: a jump may still need a
+    // forward from that file, and clearing it is not shown to be safe.
     ...(kind.knownHostKey
-      ? ['-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes']
+      ? ['-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ClearAllForwardings=yes']
       : ['-o', 'StrictHostKeyChecking=accept-new']),
+    '-o', 'ForwardAgent=no',
+    '-o', 'ForwardX11=no',
     '-o', `UserKnownHostsFile=${KNOWN_HOSTS}`,
     '-o', 'ServerAliveInterval=5',
     '-o', 'ServerAliveCountMax=3',
@@ -38,7 +42,7 @@ export function sshArgs(remote, host, address) {
     // Through the jump host's own shared connection (the controller's, often
     // already open), which -J would not reuse. %%C: the inner ssh's token.
     ...(remote.jump
-      ? ['-o', `ProxyCommand=ssh ${mux('30m').join(' ').replace('%C', '%%C')} -W '[%h]:%p' ${shellQuote(remote.jump)}`]
+      ? ['-o', `ProxyCommand=ssh -o ForwardAgent=no -o ForwardX11=no ${mux('30m').join(' ').replace('%C', '%%C')} -W '[%h]:%p' ${shellQuote(remote.jump)}`]
       : []),
     `${user}@${address}`,
   ];

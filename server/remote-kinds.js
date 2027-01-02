@@ -56,7 +56,7 @@ export function runCtl(remote, args, { json = false, stdin = null, log = null } 
   // Through ssh the words are joined and split again by the remote shell.
   const viaSsh = path.basename(cmd) === 'ssh';
   const words = viaSsh ? args.map(shellQuote) : args;
-  const all = [...(viaSsh ? mux('30m') : []), ...pre, ...(json ? ['--json'] : []), ...words];
+  const all = [...(viaSsh ? ['-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', ...mux('30m')] : []), ...pre, ...(json ? ['--json'] : []), ...words];
   const what = `${remote.controller.join(' ')} ${args[0]}`;
   return new Promise((resolve, reject) => {
     // Its own process group: a tab closing mid-call (SIGHUP to the tab's

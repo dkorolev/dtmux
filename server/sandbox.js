@@ -60,7 +60,7 @@ function deep(v, key) {
 function call(remote, args, { stdin = '', limitMs = 90000 } = {}) {
   const [cmd, ...pre] = remote.controller;
   const viaSsh = path.basename(cmd) === 'ssh';
-  const options = viaSsh ? ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'] : [];
+  const options = viaSsh ? ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no'] : [];
   return new Promise((resolve, reject) => {
     // Its own process group: a tab closing in the middle does not cut it off.
     const child = spawn(cmd, [...options, ...pre, ...(viaSsh ? args.map(shellQuote) : args)], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
