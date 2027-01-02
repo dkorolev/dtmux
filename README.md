@@ -27,8 +27,9 @@ writes `~/.dtmux/use-binary`. A daemon started from the checkout then hands
 over to that file on its next start, and tmux stays up. `DTMUX_FROM_SOURCE=1`
 skips the hand-over, for running the checkout itself.
 
-The binary is the kind of machine that built it. Building downloads that
-version of Node from nodejs.org once, into `dist/`. A soft restart runs the
+The binary is the kind of machine that built it. Building downloads the
+pinned Node from nodejs.org once, into `dist/`, and refuses the archive
+unless its SHA-256 matches the pin. A soft restart runs the
 same binary again; rebuild, install, then `dtmux restart`, to pick up edits.
 The page's commit is the one the binary was built from. A remote tab opened
 before the switch keeps its `node …/dtmux-remote.js` command until it is
@@ -192,11 +193,15 @@ remotes:
   `~/.config/gh/hosts.yml` (mode 600). A machine without a `gh` that runs
   (a devbox's snap `gh` does not, for homes outside `/home`) gets one in
   `~/.local/bin`; shells started before that need `hash -r` or a new shell.
+  That install is a pinned `gh` release, and the download is refused unless
+  its SHA-256 matches the pin.
   The clean check runs `gh` in a tiny container (`dtmux-gh-check`: Alpine
   with `github-cli`) under the first runtime that works: Apple
-  `container`, then podman, then docker. It is built on first use, and
+  `container`, then podman, then docker. The base image is pinned by
+  digest. `github-cli` is not pinned to a package version: it comes from
+  the signed package index of that Alpine release. It is built on first use, and
   shown building (in the panel, and in Settings with its log); Settings ›
-  Rebuild builds it again from scratch for a newer `gh`.
+  Rebuild builds it again from scratch.
 - **Rename** is on every tab's menu, live or dotted: the label turns into a
   text field, Enter keeps the name, Esc does not.
 - **Copy dtmux ID** is on every live tab's menu. The same ID appears in the

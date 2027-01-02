@@ -15,13 +15,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VENDOR } from '../server/assets.js';
+import { assertSha256, nodePin } from '../server/download-pins.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const install = process.argv.includes('--install');
-const version = process.version; // v25.5.0
 const platform = process.platform;
 const arch = process.arch;
+const pinnedNode = nodePin(platform, arch);
+if (!pinnedNode) {
+  console.error(`dtmux: no pinned Node download for ${platform}-${arch}`);
+  process.exit(1);
+}
+const version = pinnedNode.version;
 
 function die(msg) {
   console.error(`dtmux: ${msg}`);
@@ -51,7 +57,7 @@ function commit() {
 }
 
 function officialNode() {
-  const name = `node-${version}-${platform}-${arch}`;
+  const name = pinnedNode.name;
   const bin = path.join(dist, name, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
   if (fs.existsSync(bin)) return bin;
   const tar = path.join(dist, `${name}.tar.gz`);
@@ -59,6 +65,12 @@ function officialNode() {
   fs.mkdirSync(dist, { recursive: true });
   console.log(`downloading ${url}`);
   execFileSync('curl', ['-fL', '--retry', '3', '-o', tar, url], { stdio: 'inherit' });
+  try {
+    assertSha256(tar, pinnedNode.sha256);
+  } catch (err) {
+    fs.rmSync(tar, { force: true });
+    die(err.message);
+  }
   execFileSync('tar', ['-xzf', tar, '-C', dist], { stdio: 'inherit' });
   fs.rmSync(tar, { force: true });
   if (!fs.existsSync(bin)) die(`Node's archive had no ${path.relative(dist, bin)}`);

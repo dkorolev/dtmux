@@ -12,6 +12,7 @@
 import { execFile } from 'node:child_process';
 import { runOnMachine } from './remote-ssh.js';
 import { checkToken } from './gh-check.js';
+import { installGhScript } from './download-pins.js';
 
 const GH_PATH = 'export PATH="$HOME/.local/bin:$PATH"';
 
@@ -55,17 +56,7 @@ export async function machineStatus(remote, host, address) {
   return { ok: true, gh: true, logins: accountsIn(r.out) };
 }
 
-const INSTALL_GH = `
-if ! gh --version >/dev/null 2>&1; then
-  case "$(uname -m)" in x86_64) a=amd64;; aarch64|arm64) a=arm64;; *) echo "no gh build for $(uname -m)" >&2; exit 3;; esac
-  v=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name": *"v\\([^"]*\\)".*/\\1/p' | head -n1)
-  [ -n "$v" ] || { echo "could not find the latest gh release" >&2; exit 3; }
-  echo "installing gh $v into ~/.local/bin"
-  mkdir -p "$HOME/.local/bin"; t=$(mktemp -d)
-  curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_\${v}_linux_$a.tar.gz" | tar -xz -C "$t"
-  mv "$t/gh_\${v}_linux_$a/bin/gh" "$HOME/.local/bin/gh"; rm -rf "$t"
-  hash -r # not the gh bash looked up before
-fi`;
+const INSTALL_GH = installGhScript();
 
 // Log the machine's gh in with this computer's token, after the clean check.
 // -> { ok, login, log, error }.

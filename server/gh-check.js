@@ -12,9 +12,10 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { STATE_DIR, ensureStateDir } from './paths.js';
+import { ALPINE_SHA256, checkContainerfile } from './download-pins.js';
 
-export const IMAGE = 'dtmux-gh-check:latest';
-const CONTAINERFILE = 'FROM alpine:3.24\nRUN apk add --no-cache github-cli\n';
+export const IMAGE = `dtmux-gh-check:${ALPINE_SHA256}`;
+const CONTAINERFILE = checkContainerfile();
 
 // [name shown, command, args that succeed only when it can run containers]
 const RUNTIMES = [
@@ -127,7 +128,7 @@ export async function ensureImage({ build = true, rebuild = false } = {}) {
       if (log.length > 200) log.splice(0, log.length - 200);
       set({ log: [...log] });
     };
-    // A rebuild starts over (a newer gh), not from the build cache.
+    // A rebuild starts over from the pinned base, not from the build cache.
     const args = [
       'build',
       ...(chosen.cmd === 'container' ? ['--progress', 'plain'] : []),
