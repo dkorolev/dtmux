@@ -117,6 +117,8 @@ export function startTmuxMode({ container, toolbar, params }) {
       ...(stack ? { stack: String(stack) } : {}),
       details: { at: new Date(now).toISOString(), ...(details ?? {}) },
     };
+    // Visible at debug level even when the debug journal is off.
+    console.debug('dtmux', kind, message ?? '', payload.details);
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     } else {

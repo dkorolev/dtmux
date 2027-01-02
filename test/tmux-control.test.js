@@ -11,6 +11,7 @@ const socketName = `dtmux-test-proto-${process.pid}`;
 process.env.DTMUX_STATE_DIR = stateDir;
 process.env.DTMUX_TMUX_SOCKET = socketName;
 process.env.DTMUX_TMUX_BIN = 'tmux';
+process.env.DTMUX_DEBUG_JOURNAL = '1';
 
 const { TmuxControl, quote } = await import('../server/tmux-control.js');
 const { paneInputCommand } = await import('../server/tmux-session.js');
@@ -46,8 +47,12 @@ test('parseLayout returns [] instead of throwing on missing or malformed layout'
   assert.deepEqual(parseLayout('not-a-layout'), []);
 });
 
-test('debug journal is enabled by default, writes JSONL in STATE_DIR, respects env override, and rotates', () => {
-  assert.equal(DEBUG_JOURNAL_DEFAULT, true);
+test('debug journal is off by default, writes JSONL when enabled, respects env override, and rotates', () => {
+  assert.equal(DEBUG_JOURNAL_DEFAULT, false);
+  const prevDefault = process.env.DTMUX_DEBUG_JOURNAL;
+  delete process.env.DTMUX_DEBUG_JOURNAL;
+  assert.equal(isDebugJournalEnabled(), false);
+  process.env.DTMUX_DEBUG_JOURNAL = prevDefault ?? '1';
   assert.equal(isDebugJournalEnabled(), true);
   const customFile = path.join(stateDir, 'custom-journal.jsonl');
   assert.equal(journal('test.event', { hello: 'world' }, { file: customFile }), true);
