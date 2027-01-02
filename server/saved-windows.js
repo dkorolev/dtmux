@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir, keepPrivate } from './paths.js';
 import { watchTarget } from './tmux-watch.js';
 import { journal, errorInfo } from './debug-journal.js';
 
@@ -97,11 +97,12 @@ let saved = load();
 
 function persist(orders = tabOrders) {
   try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
+    ensureStateDir();
     const body = { version: 1, savedAt: new Date().toISOString(), sessions: Object.fromEntries(saved), tabOrders: Object.fromEntries(orders) };
     const tmp = `${SAVED_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n');
+    fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, SAVED_FILE);
+    keepPrivate(SAVED_FILE);
   } catch (err) {
     journal('saved.persist.error', { error: errorInfo(err) });
     throw err;

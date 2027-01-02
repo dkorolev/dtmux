@@ -17,7 +17,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { stringify } from 'yaml';
 import { loadConfig, ConfigError, CONFIG_PATH } from '../server/config.js';
-import { PID_FILE, LOG_FILE, STATE_DIR } from '../server/paths.js';
+import { PID_FILE, LOG_FILE, STATE_DIR, ensureStateDir, keepPrivate } from '../server/paths.js';
 import { daemonSpawn, repoRoot } from '../server/locate.js';
 import { SHELLS } from '../server/shell-integration.js';
 import { journal } from '../server/debug-journal.js';
@@ -115,8 +115,9 @@ async function start() {
   }
   if (other) die(`port ${port} is taken by something else; set another port in ${CONFIG_PATH}`);
 
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const out = fs.openSync(LOG_FILE, 'a');
+  ensureStateDir();
+  const out = fs.openSync(LOG_FILE, 'a', 0o600);
+  keepPrivate(LOG_FILE);
   const [exec, args] = daemonSpawn(port);
   const child = spawn(exec, args, {
     cwd: process.env.HOME || (isSea() ? os.homedir() : repoRoot()),

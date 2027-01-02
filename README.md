@@ -1078,6 +1078,8 @@ in-memory daemon state that is not in tmux, on disk, or in the hand-over.
   command.
 - State lives in `~/.dtmux/`: `dtmux.pid`, `dtmux.log`,
   `saved-windows.json`, and briefly `handover.json` during a soft restart.
+  The directory is readable only by your user account, and so are the files
+  dtmux writes there.
 
 Environment overrides, mostly for testing: `DTMUX_CONFIG`, `DTMUX_STATE_DIR`,
 `DTMUX_TMUX_SOCKET`, `DTMUX_SESSION` (default session name, `dtmux`),

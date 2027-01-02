@@ -19,7 +19,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { startServer, HOST, DEFAULT_SESSION } from './app.js';
 import { TMUX_BIN, TMUX_SOCKET, readArgs, tmuxArgs } from './tmux-control.js';
-import { PID_FILE, STATE_DIR, LOG_FILE, HANDOVER_FILE } from './paths.js';
+import { PID_FILE, STATE_DIR, LOG_FILE, HANDOVER_FILE, tightenState, writePrivate } from './paths.js';
 import { exportKitty, importKitty } from './kitty-tracker.js';
 import { saveOnStop, allSaved } from './saved-windows.js';
 import { closeAgents } from './agent-close.js';
@@ -97,8 +97,8 @@ async function listen() {
     }
   }
   tracker = startTracker({ createWatcher: createPaneWatcher, log });
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port }) + '\n');
+  tightenState();
+  writePrivate(PID_FILE, JSON.stringify({ pid: process.pid, port }) + '\n');
   journal('daemon.listening', { host: HOST, port, tmuxSocket: TMUX_SOCKET, session: DEFAULT_SESSION });
   log(`listening on http://${HOST}:${port}/  (tmux -L ${TMUX_SOCKET}, session "${DEFAULT_SESSION}")`);
 }
@@ -175,7 +175,7 @@ function handOver(done) {
   execFile(TMUX_BIN, tmuxArgs('display', '-p', '#{pid}'), (err, out) => {
     const kitty = exportKitty();
     try {
-      if (!err) fs.writeFileSync(HANDOVER_FILE, JSON.stringify({ version: HANDOVER_VERSION, tmuxPid: out.trim(), kitty }) + '\n');
+      if (!err) writePrivate(HANDOVER_FILE, JSON.stringify({ version: HANDOVER_VERSION, tmuxPid: out.trim(), kitty }) + '\n');
       journal('daemon.handover.write', { ok: !err, tmuxPid: err ? null : out.trim(), kittyCount: kitty.length, error: err ? err.message : null });
     } catch (e) {
       journal('daemon.handover.write', { ok: false, error: errorInfo(e) });

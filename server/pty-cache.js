@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { getAsset, getAssetKeys } from 'node:sea';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir } from './paths.js';
 
 const PREFIX = 'pty/';
 
@@ -36,7 +36,9 @@ export function ensurePty() {
   }
   const helper = helperPath(tmp);
   if (fs.existsSync(helper)) spawnSync('codesign', ['--sign', '-', '--force', helper], { stdio: 'ignore' });
-  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  ensureStateDir();
+  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.join(STATE_DIR, 'native'), 0o700);
   try {
     fs.renameSync(tmp, dir);
   } catch (err) {

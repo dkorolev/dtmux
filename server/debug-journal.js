@@ -4,7 +4,7 @@
 // disappeared tabs after a reboot or during a session) can be diagnosed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEBUG_JOURNAL_FILE } from './paths.js';
+import { DEBUG_JOURNAL_FILE, keepPrivate } from './paths.js';
 
 // TODO: Dima Korolev to switch it off later on.
 export const DEBUG_JOURNAL_DEFAULT = true;
@@ -50,6 +50,7 @@ function maybeRotate(file, maxBytes) {
     if (stat.size >= maxBytes) {
       const rotated = file.replace(/\.jsonl$/, '.1.jsonl');
       fs.renameSync(file, rotated === file ? `${file}.1` : rotated);
+      keepPrivate(rotated === file ? `${file}.1` : rotated);
     }
   } catch {
     // Missing file or transient stat/rename error: ignore so journaling never disrupts dtmux.
@@ -59,13 +60,13 @@ function maybeRotate(file, maxBytes) {
 export function journal(event, data = {}, { file = DEBUG_JOURNAL_FILE, maxBytes = DEFAULT_MAX_BYTES, forceRotateCheck = false } = {}) {
   if (!isDebugJournalEnabled()) return false;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     if (forceRotateCheck || ++writesSinceCheck >= ROTATE_CHECK_EVERY) {
       writesSinceCheck = 0;
       maybeRotate(file, maxBytes);
     }
     const line = JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, seq: ++seq, event, ...data }) + '\n';
-    fs.appendFileSync(file, line);
+    fs.appendFileSync(file, line, { mode: 0o600 });
     return true;
   } catch {
     return false;

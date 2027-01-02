@@ -85,7 +85,7 @@ export function saveConnectors(remotes) {
     return { ok: false, problems: e.problems ?? [e.message] };
   }
   const tmp = `${CONFIG_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, out);
+  fs.writeFileSync(tmp, out, { mode: 0o600 });
   fs.renameSync(tmp, CONFIG_PATH);
   return { ok: true, problems: null };
 }

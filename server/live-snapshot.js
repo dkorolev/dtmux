@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { TMUX_BIN, readArgs } from './tmux-control.js';
-import { STATE_DIR } from './paths.js';
+import { STATE_DIR, ensureStateDir, keepPrivate } from './paths.js';
 import { ID_OPTION } from './saved-windows.js';
 import { sessionPanes } from './pane-info.js';
 import { resumeCommand } from './agent-resume.js';
@@ -117,10 +117,11 @@ export async function writeSnapshot(stopping = () => false) {
   await recordBranches(live);
   // A clean stop may have already removed the snapshot while Git ran.
   if (stopping()) return null;
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+  ensureStateDir();
   const tmp = `${SNAPSHOT_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ version: 1, at: new Date().toISOString(), tmuxPid: pid, live }, null, 2) + '\n');
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, at: new Date().toISOString(), tmuxPid: pid, live }, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, SNAPSHOT_FILE);
+  keepPrivate(SNAPSHOT_FILE);
   const sig = `${pid}|${sessions.join(',')}|${live.map((w) => `${w.session}:${w.id || w.name}`).join(',')}`;
   if (sig !== lastSnapshotSig) {
     lastSnapshotSig = sig;

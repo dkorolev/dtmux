@@ -33,7 +33,7 @@ import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import { shellQuote } from './agent-resume.js';
 import { makeSandboxKind } from './sandbox.js';
-import { STATE_DIR, LOG_FILE } from './paths.js';
+import { STATE_DIR, LOG_FILE, appendPrivate } from './paths.js';
 import { dropMachine } from './machine-ledger.js';
 
 // ssh master connections. A short, fixed directory: a unix socket path has a
@@ -290,7 +290,6 @@ export function forgetMachine(remote, host) {
 // A line in dtmux.log from any process (the daemon, a tab's helper).
 function record(msg) {
   try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
-    fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} [${process.pid}] ${msg}\n`);
+    appendPrivate(LOG_FILE, `${new Date().toISOString()} [${process.pid}] ${msg}\n`);
   } catch {}
 }
