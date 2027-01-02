@@ -65,3 +65,28 @@ function launch() {
 }
 
 ensureSignedIn(launch);
+
+// A certificate close to its end, said in the toolbar. Asked again when the
+// page comes forward and once an hour, so a tab left open hears of it and
+// stops saying it after a renewal.
+const certLine = document.createElement('span');
+certLine.className = 'status';
+certLine.hidden = true;
+document.getElementById('toolbar-right')?.append(certLine);
+function askCertificate() {
+  fetch('/dtmux/health')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((body) => {
+      const warning = typeof body?.https?.warning === 'string' ? body.https.warning : '';
+      certLine.textContent = warning;
+      certLine.hidden = !warning;
+    })
+    .catch(() => {});
+}
+if (location.protocol === 'https:') {
+  askCertificate();
+  setInterval(askCertificate, 60 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) askCertificate();
+  });
+}

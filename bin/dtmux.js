@@ -220,10 +220,25 @@ async function restart(full) {
   await start();
 }
 
+// What the running daemon says about its HTTPS page: { url, serving, problem,
+// warning }, or null when it has none. The daemon is asked, not the config
+// file, which may have changed since it started.
+async function httpsPage(port) {
+  const told = (await probe(port))?.https;
+  if (!told || typeof told.host !== 'string' || !Number.isInteger(told.port)) return null;
+  return { url: `https://${told.host}:${told.port}/`, serving: told.serving === true, problem: told.problem || null, warning: told.warning || null };
+}
+
 async function status() {
   const running = recordedDaemon();
-  if (running) console.log(`dtmux is running: http://${HOST}:${running.port}/  (pid ${running.pid})`);
-  else {
+  if (running) {
+    console.log(`dtmux is running: http://${HOST}:${running.port}/  (pid ${running.pid})`);
+    const secure = await httpsPage(running.port);
+    if (secure?.serving) console.log(`HTTPS page: ${secure.url}`);
+    else if (secure) console.log(`HTTPS page is off: ${secure.problem || 'not ready'}`);
+    if (secure?.serving && secure.problem) console.log(`HTTPS: ${secure.problem}`);
+    if (secure?.warning) console.log(`HTTPS: ${secure.warning}`);
+  } else {
     console.log('dtmux is not running');
     process.exitCode = 1;
   }
@@ -265,11 +280,15 @@ async function allowPage() {
   await writeAllowCode();
 }
 
-// Open the plain page, then the same as allow.
+// Open the page, the HTTPS one when the daemon serves it, then the same as allow.
 async function openPage() {
   const running = recordedDaemon() ?? (await start(), await runningDaemon());
   if (!running) die('dtmux is not running');
-  openExternal(`http://${HOST}:${running.port}/`);
+  const secure = await httpsPage(running.port);
+  if (secure && !secure.serving) console.log(`HTTPS page is off (${secure.problem || 'not ready'}), opening the plain page.`);
+  const url = secure?.serving ? secure.url : `http://${HOST}:${running.port}/`;
+  console.log(`Opening ${url}`);
+  openExternal(url);
   await writeAllowCode({ signedInOk: true });
 }
 

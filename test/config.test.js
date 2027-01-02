@@ -1,16 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import { parseConfig, ConfigError } from '../server/config.js';
 
 const bad = (text, re) => assert.throws(() => parseConfig(text, 'f.yaml'), (e) => e instanceof ConfigError && re.test(e.message));
 
 test('empty or comment-only config gives defaults', () => {
-  assert.deepEqual(parseConfig(''), { port: 7778, remotes: {}, instructions: null });
-  assert.deepEqual(parseConfig('# nothing\n'), { port: 7778, remotes: {}, instructions: null });
+  assert.deepEqual(parseConfig(''), { port: 7778, remotes: {}, instructions: null, https: null });
+  assert.deepEqual(parseConfig('# nothing\n'), { port: 7778, remotes: {}, instructions: null, https: null });
 });
 
 test('port is read', () => {
-  assert.deepEqual(parseConfig('port: 7800\n'), { port: 7800, remotes: {}, instructions: null });
+  assert.deepEqual(parseConfig('port: 7800\n'), { port: 7800, remotes: {}, instructions: null, https: null });
 });
 
 test('bad port values are rejected', () => {
@@ -19,6 +21,16 @@ test('bad port values are rejected', () => {
   bad('port: 0', /port: must be an integer/);
   bad('port: 70000', /port: must be an integer/);
   bad('port:', /port: must be an integer.*got null/);
+});
+
+test('an https block is read, and a bad one is rejected', () => {
+  const got = parseConfig('https:\n  host: Dtmux.Example\n  port: 7777\n  cert: /tmp/cert.pem\n  key: ~/keys/key.pem\n');
+  assert.deepEqual(got.https, { host: 'dtmux.example', port: 7777, cert: '/tmp/cert.pem', key: path.join(os.homedir(), 'keys/key.pem') });
+  bad('https:\n  host: 127.0.0.1\n  port: 7777\n  cert: /tmp/cert.pem\n  key: /tmp/key.pem\n', /host: must be a DNS name/);
+  bad('https:\n  host: dtmux.example\n  cert: /tmp/cert.pem\n  key: /tmp/key.pem\n', /port: must be an integer/);
+  bad('https:\n  host: dtmux.example\n  port: 7777\n  cert: /tmp/cert.pem\n', /key: must be a path/);
+  bad('https:\n  host: dtmux.example\n  port: 7777\n  cert: cert.pem\n  key: /tmp/key.pem\n', /cert: must be a path that starts with/);
+  bad('https:\n  host: dtmux.example\n  port: 7777\n  cert: /tmp/cert.pem\n  key: /tmp/key.pem\n  extra: 1\n', /unknown key "extra"/);
 });
 
 test('unknown keys, non-mappings, duplicates and syntax errors are rejected', () => {
