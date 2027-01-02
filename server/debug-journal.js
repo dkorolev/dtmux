@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEBUG_JOURNAL_FILE, keepPrivate } from './paths.js';
 
-// TODO: Dima Korolev to switch it off later on.
-export const DEBUG_JOURNAL_DEFAULT = true;
+// Off unless DTMUX_DEBUG_JOURNAL is 1, true, or on. Page reloads and client
+// logs still show in the browser console and in ~/.dtmux/dtmux.log.
+export const DEBUG_JOURNAL_DEFAULT = false;
 
 // Keep disk usage bounded (~20 MiB max: active file + one rotated backup).
 export const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;

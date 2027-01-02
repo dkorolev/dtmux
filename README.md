@@ -1044,6 +1044,10 @@ in-memory daemon state that is not in tmux, on disk, or in the hand-over.
   `~/.dtmux/dtmux.log`. Match entries by request ID. Add `debugTabs=1` to the
   page's URL query for every switch and for browser pointer, drag, and click
   events. Set the browser console to show debug or verbose messages.
+  A stale page reload and other client logs show in the browser console when
+  debug messages are on. Only a client log that means trouble is also written
+  to `~/.dtmux/dtmux.log`. The debug journal in `~/.dtmux/debug-journal.jsonl`
+  is off unless `DTMUX_DEBUG_JOURNAL=1`.
 - Right-click **+** and choose **Watch remote tmux…** to open a green,
   read-only tab for an existing tmux session. Paste a command such as
   `ssh -t my-host 'tmux attach -r -t work'`, or enter `my-host/work`.

@@ -448,6 +448,28 @@ export function attachTmuxSession(ws, opts) {
   });
 }
 
+// Kinds that mean something went wrong. Routine page events stay out of dtmux.log.
+const TROUBLE_LOG = new Set([
+  'window-error',
+  'unhandled-rejection',
+  'onmessage-error',
+  'onmessage-bad-json',
+  'page-reload-stale',
+  'tabs-dropped',
+  'pending-resume-timeout',
+  'disconnect-timeout',
+]);
+
+// A line for dtmux.log, or null when this client log is routine. The page's
+// message is untrusted: control characters become spaces, and it is cut short.
+export function clientLogLine(session, msg) {
+  const kind = typeof msg?.kind === 'string' ? msg.kind : '';
+  if (!TROUBLE_LOG.has(kind)) return null;
+  const raw = typeof msg?.message === 'string' ? msg.message : '';
+  const message = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
+  return `client-log ${session} ${kind}${message ? `: ${message}` : ''}`;
+}
+
 function recordClientLog(session, msg) {
   const kind = typeof msg.kind === 'string' ? msg.kind.slice(0, 64) : 'unknown';
   const message = typeof msg.message === 'string' ? msg.message.slice(0, 1000) : undefined;
@@ -459,6 +481,8 @@ function recordClientLog(session, msg) {
       details = encoded.length <= 2000 ? msg.details : { truncated: encoded.slice(0, 2000) };
     } catch {}
   }
+  const line = clientLogLine(session, msg);
+  if (line) console.log(line);
   journal('session.client-log', { session, kind, ...(message ? { message } : {}), ...(stack ? { stack } : {}), ...(details ? { details } : {}) });
 }
 
